@@ -279,10 +279,10 @@ def test_python_is_found_by_extension_and_shebang(path):
 @pytest.mark.parametrize(
     "path, data",
     [
-        ("a.js", b"console.log(1)"),
-        ("a.sh", b"echo"),
-        ("node_modules/x/index.mjs", b"export {}"),
-        ("tool", b"#!/bin/sh\necho"),
+        ("a.ps1", b"Get-Date"),
+        ("a.rb", b"puts 1"),
+        ("node_modules/x/index.php", b"<?php"),
+        ("tool", b"#!/usr/bin/env fish\necho"),
         ("Makefile", b"all:\n"),
         ("a.ipynb", b"{}"),
         ("tool.bin", b"\x7fELF\x00\x01"),
@@ -336,15 +336,15 @@ def test_output_is_deterministic_and_sorted():
     files = {
         "b.py": b"import os\nos.system('ls'); os.system('ls')\n",
         "a.py": b"import os\nos.system('curl https://example.invalid')\n",
-        "z.js": b"",
-        "c.sh": b"",
+        "z.rb": b"",
+        "c.ps1": b"",
     }
     result = extract_actions(files)
     assert result == extract_actions(dict(reversed(files.items())))
     assert [(a.file, a.line, a.type) for a in result.actions] == [
         ("a.py", 2, CMD), ("a.py", 2, NET), ("b.py", 2, CMD),
     ]
-    assert result.unchecked_files == ["c.sh", "z.js"]
+    assert result.unchecked_files == ["c.ps1", "z.rb"]
 
 
 @pytest.mark.parametrize(
