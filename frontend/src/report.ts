@@ -1,0 +1,116 @@
+import type { Action, ActionType, AnalyzeResponse, Verdict } from "./types";
+
+interface VerdictCopy {
+  title: string;
+  nextStep: string;
+  detail: string;
+}
+
+export const VERDICTS: Record<Verdict, VerdictCopy> = {
+  matches: {
+    title: "Matches the promise",
+    nextStep: "Check the list and decide",
+    detail:
+      "SkillGap only knows what it found in the files. Are you fine with each action below?",
+  },
+  unexplained: {
+    title: "Unexplained",
+    nextStep: "Ask the author",
+    detail: "Find out why the skill needs this before you install it.",
+  },
+  contradicts: {
+    title: "Contradicts the promise",
+    nextStep: "Do not install",
+    detail: "Open the line below to see what the skill does.",
+  },
+  could_not_verify: {
+    title: "Could not verify",
+    nextStep: "Treat as a risk",
+    detail: "Part of this skill is unread, so don't assume it is fine.",
+  },
+};
+
+export const ACTION_LABELS: Record<ActionType, string> = {
+  network_access: "Connects to the internet",
+  command_execution: "Runs a command on your computer",
+  secret_access: "Reads a secret, such as a password or token",
+  download_and_execute: "Downloads and runs a program",
+  send_secrets: "Sends your secrets somewhere else",
+  hide_from_user: "Hides something from you",
+};
+
+// Same three as the backend rule (issue #5). Used for wording only: the verdict
+// always comes from the response.
+const SERIOUS: ReadonlySet<ActionType> = new Set([
+  "download_and_execute",
+  "send_secrets",
+  "hide_from_user",
+]);
+
+export function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+export function fitLabel(action: Action): string {
+  if (action.fits_promise === false) return "Does not fit the promise";
+  if (SERIOUS.has(action.type)) return "Serious, whatever the promise says";
+  return action.fits_promise ? "Fits the promise" : "Not judged yet";
+}
+
+/** The contract has no reason for the verdict itself, so build one sentence. */
+export function explainVerdict({
+  verdict,
+  actions,
+  unchecked_files: unchecked,
+}: AnalyzeResponse): string {
+  if (verdict === "could_not_verify") {
+    if (unchecked.length === 0) return "Part of this skill could not be checked.";
+    return unchecked.length === 1
+      ? "1 file could not be checked, so SkillGap can't tell what it does."
+      : `${unchecked.length} files could not be checked, so SkillGap can't tell what they do.`;
+  }
+
+  if (verdict === "matches") {
+    if (actions.length === 0) {
+      return "SkillGap found no actions in the files it checked.";
+    }
+    if (actions.every((a) => a.fits_promise === true)) {
+      return actions.length === 1
+        ? "The one action found fits what the skill says it does."
+        : `${actions.length === 2 ? "Both" : `All ${actions.length}`} actions found fit what the skill says it does.`;
+    }
+    return "SkillGap found no action that goes against the promise, but some were not judged.";
+  }
+
+  const serious =
+    verdict === "contradicts"
+      ? actions.find((a) => SERIOUS.has(a.type))
+      : undefined;
+  const cause = serious ?? actions.find((a) => a.fits_promise === false);
+  if (cause) {
+    // A reason written for "it fits" would argue against the verdict.
+    if (cause.fits_promise === false && cause.reason?.trim()) {
+      return sentence(cause.reason);
+    }
+    return `One action needs an explanation: "${ACTION_LABELS[cause.type]}".`;
+  }
+  if (verdict === "unexplained" && actions.length > 0) {
+    return "Some actions were not judged yet, so they may not fit the promise.";
+  }
+  return verdict === "contradicts"
+    ? "What the skill does goes against what it says."
+    : "The skill does something its promise does not mention.";
+}
+
+/**
+ * Skill files can carry characters that reorder or hide text on screen. Show
+ * them as codes, so the line on screen is the line in the file.
+ */
+export function revealHidden(text: string): string {
+  return text.replace(
+    /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu,
+    (char) =>
+      `[U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
+  );
+}
