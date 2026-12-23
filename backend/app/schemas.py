@@ -1,1 +1,49 @@
-"""Contract between the parts."""
+"""Contract between the parts: the JSON returned by POST /analyze."""
+
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Verdict(StrEnum):
+    MATCHES = "matches"
+    UNEXPLAINED = "unexplained"
+    CONTRADICTS = "contradicts"
+    COULD_NOT_VERIFY = "could_not_verify"
+
+
+class ActionType(StrEnum):
+    NETWORK_ACCESS = "network_access"
+    COMMAND_EXECUTION = "command_execution"
+    SECRET_ACCESS = "secret_access"
+    DOWNLOAD_AND_EXECUTE = "download_and_execute"
+    SEND_SECRETS = "send_secrets"
+    HIDE_FROM_USER = "hide_from_user"
+
+
+class ContractModel(BaseModel):
+    # A misspelled or extra field is an error, not silently dropped.
+    model_config = ConfigDict(extra="forbid")
+
+
+class Promise(ContractModel):
+    summary: str
+    quote: str
+
+
+class Action(ContractModel):
+    type: ActionType
+    file: str
+    line: int = Field(ge=1)  # 1-based
+    evidence: str
+    # Filled in by the AI step after extraction; null until the action is judged.
+    fits_promise: bool | None = None
+    reason: str | None = None
+
+
+class AnalyzeResponse(ContractModel):
+    skill: str
+    promise: Promise
+    verdict: Verdict
+    actions: list[Action]
+    unchecked_files: list[str]  # file paths
