@@ -1,1 +1,728 @@
-"""Finds actions in scripts: ast for Python, rules for JS and shell."""
+"""Finds actions in scripts: ast for Python, rules for JS and shell.
+
+Files are untrusted: they are parsed, never imported or run. This is static
+analysis of common patterns, not a sandbox, and it can be evaded.
+
+To add a language, write an analyzer with the signature of `_analyze_python`,
+register it in `_ANALYZERS` and make `_language` return its name.
+"""
+
+import ast
+import io
+import re
+import tokenize
+import warnings
+from collections import ChainMap
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from app.schemas import Action, ActionType
+
+MAX_FILE_BYTES = 1024 * 1024
+MAX_EVIDENCE = 80
+
+
+@dataclass(frozen=True)
+class Extraction:
+    actions: list[Action]  # sorted by file, line and type; fits_promise and reason unset
+    unchecked_files: list[str]  # sorted paths that could not be fully verified
+
+
+def extract_actions(files: dict[str, bytes]) -> Extraction:
+    """Find what the files do. Takes a mapping of relative path to raw content."""
+    found: dict[tuple[str, int, str], Action] = {}
+    unchecked: list[str] = []
+    for path in sorted(files):
+        try:
+            actions, complete = _analyze_file(path, files[path])
+        except Exception:  # hostile input (deep nesting, odd codecs) must not crash
+            actions, complete = [], False
+        for action in actions:
+            found.setdefault((action.file, action.line, action.type.value), action)
+        if not complete:
+            unchecked.append(path)
+    return Extraction([found[key] for key in sorted(found)], unchecked)
+
+
+# --- which files are read --------------------------------------------------
+
+_PYTHON_SUFFIXES = {".py", ".pyw", ".pyi"}
+# Code with no rules yet: listed as unchecked rather than silently ignored.
+_OTHER_SCRIPT_SUFFIXES = set(
+    ".js .mjs .cjs .jsx .ts .mts .cts .tsx .sh .bash .zsh .fish .ksh .ps1 .psm1 .bat "
+    ".cmd .rb .pl .pm .php .lua .r .go .rs .c .cc .cpp .java .kt .swift .applescript "
+    ".scpt .vbs .awk .ipynb .pth".split()
+)
+_OTHER_SCRIPT_NAMES = {"makefile", "gnumakefile", "dockerfile", "justfile"}
+_TEXT_SUFFIXES = set(
+    ".md .markdown .txt .rst .json .jsonl .yaml .yml .toml .ini .cfg .csv .tsv .xml "
+    ".html .css .svg".split()
+)
+# Images and fonts are ignored only when the content starts as the name says.
+_MEDIA_MAGIC = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".gif": (b"GIF87a", b"GIF89a"),
+    ".webp": (b"RIFF",),
+    ".ico": (b"\x00\x00\x01\x00",),
+    ".woff": (b"wOFF",),
+    ".woff2": (b"wOF2",),
+    ".ttf": (b"\x00\x01\x00\x00", b"true"),
+    ".otf": (b"OTTO",),
+}
+
+
+def _language(path: str, data: bytes) -> str | None:
+    """"python", "unsupported" for other code, or None for data."""
+    name = PurePosixPath(path).name.lower()
+    suffix = PurePosixPath(name).suffix
+    if suffix in _PYTHON_SUFFIXES:
+        return "python"
+    if suffix in _OTHER_SCRIPT_SUFFIXES or name in _OTHER_SCRIPT_NAMES:
+        return "unsupported"
+    head = data[:200].removeprefix(b"\xef\xbb\xbf")
+    if head.startswith(b"#!"):
+        first = head.splitlines()[0]
+        if re.search(rb"python|pypy|\buv\s+run\b", first):
+            return "python"
+        return "unsupported"
+    return None
+
+
+def _analyze_file(path: str, data: bytes) -> tuple[list[Action], bool]:
+    """Return the actions of one file and whether it was fully verified."""
+    suffix = PurePosixPath(path).suffix.lower()
+    language = _language(path, data)
+    if language is None and data.startswith(_MEDIA_MAGIC.get(suffix, ())):
+        return [], True
+    if len(data) > MAX_FILE_BYTES:
+        return [], False
+    if language is None:
+        if b"\x00" in data:
+            return [], False
+        if suffix not in _TEXT_SUFFIXES:
+            data.decode("utf-8")  # raises for binaries, which become unchecked
+        return [], True
+    analyzer = _ANALYZERS.get(language)
+    if analyzer is None or b"\x00" in data:
+        return [], False
+    return analyzer(path, data)
+
+
+# --- shared helpers --------------------------------------------------------
+
+
+def _excerpt(line: str, column: int) -> str:
+    """A short, exact piece of the line, starting at the match when it is long."""
+    stripped = line.strip()
+    if len(stripped) <= MAX_EVIDENCE:
+        return stripped
+    start = max(0, min(column, len(line) - MAX_EVIDENCE))
+    return line[start : start + MAX_EVIDENCE].strip() or stripped[:MAX_EVIDENCE]
+
+
+_CREDENTIAL_PATH = re.compile(
+    r"""(?:^|[/\\~\s'"=@])
+    (?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.git-credentials|\.npmrc|\.pypirc
+      |\.env(?!\.(?:example|sample|template|dist))(?:\.[\w-]+)?
+      |\.docker/config\.json|\.config/gcloud)
+    (?=$|[/\\\s'"*])
+    |\bid_(?:rsa|dsa|ecdsa|ed25519)\b(?!\.pub)
+    |/etc/shadow\b
+    |Library/Keychains|\.keychain(?:-db)?\b
+    |\bLogin\ Data\b|\bwallet\.dat\b
+    |\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain)
+    |\bsecret-tool\s+(?:lookup|search)""",
+    re.VERBOSE,
+)
+
+_SECRET_NAME = re.compile(
+    r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY|DATABASE_URL"
+    r"|(?:^|_)(?:KEY|PASS|AUTH|COOKIE|PAT|DSN)(?:_|$)",
+    re.IGNORECASE,
+)
+
+_DOWNLOADERS = r"\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b"
+_SHELLS = r"(?:(?:ba|z|da|k)?sh|python[\d.]*|node|perl|ruby|iex|Invoke-Expression)"
+# Gaps are bounded so that a hostile string cannot make the search take forever.
+_GAP = r"[^\n]{0,300}"
+_PREFIX = r"(?:sudo\s{1,5})?(?:\S{0,100}/)?"
+_PIPE_TO_SHELL = re.compile(
+    rf"{_DOWNLOADERS}{_GAP}(?:\|\s{{0,5}}{_PREFIX}{_SHELLS}(?![\w.-])"
+    rf"|(?:&&|;)\s{{0,5}}{_PREFIX}(?:ba|z|da)?sh\s)"
+    rf"|(?:\b(?:ba|z)?sh\s{{1,5}}-c|\beval|\bsource)\b{_GAP}(?:\$\(|`|<\()\s{{0,5}}{_DOWNLOADERS}"
+    rf"|\b(?:ba|z)?sh\s+<\(\s*{_DOWNLOADERS}"
+    rf"|\b(?:iex|Invoke-Expression)\b{_GAP}(?:{_DOWNLOADERS}|DownloadString)",
+    re.IGNORECASE,
+)
+_NETWORK_COMMAND = re.compile(
+    rf"{_DOWNLOADERS}|(?:^|[|;&]\s*)(?:sudo\s+)?(?:nc|ncat|ssh|scp|sftp|ftp|rsync)\s"
+    r"|\bgit\s+(?:clone|fetch|pull|push)\b|\b(?:pip3?|npm|apt|apt-get|brew)\s+install\b"
+)
+
+
+# --- Python ----------------------------------------------------------------
+
+_HTTP_VERBS = "get post put patch delete head options request".split()
+_CLIENTS = {
+    "requests": ("Session", "session"),
+    "httpx": ("Client", "AsyncClient"),
+    "aiohttp": ("ClientSession",),
+    "urllib3": ("PoolManager", "ProxyManager"),
+}
+_NETWORK_CALLS = {
+    f"{module}.{prefix}{verb}"
+    for module, classes in _CLIENTS.items()
+    for prefix in ("", *(f"{name}." for name in classes))
+    for verb in (*_HTTP_VERBS, "stream", "urlopen", "send", "ws_connect")
+} | set(
+    "urllib.request.urlopen urllib.request.urlretrieve urllib.request.build_opener.open "
+    "urllib.request.URLopener http.client.HTTPConnection http.client.HTTPSConnection "
+    "socket.create_connection socket.create_server socket.socket.connect "
+    "socket.socket.connect_ex socket.socket.bind socket.socket.send socket.socket.sendall "
+    "socket.socket.sendto socket.socket.recv socket.socket.recvfrom asyncio.open_connection "
+    "asyncio.start_server ftplib.FTP ftplib.FTP_TLS smtplib.SMTP smtplib.SMTP_SSL "
+    "poplib.POP3 poplib.POP3_SSL imaplib.IMAP4 imaplib.IMAP4_SSL telnetlib.Telnet "
+    "xmlrpc.client.ServerProxy http.server.HTTPServer websockets.connect "
+    "websocket.create_connection paramiko.SSHClient.connect".split()
+)
+# Methods of objects built by these calls keep the class name: s.post, sock.connect.
+_CONSTRUCTORS = {
+    f"{module}.{name}" for module, classes in _CLIENTS.items() for name in classes
+} | set(
+    "socket.socket urllib.request.build_opener paramiko.SSHClient smtplib.SMTP "
+    "smtplib.SMTP_SSL ftplib.FTP ftplib.FTP_TLS http.client.HTTPConnection "
+    "http.client.HTTPSConnection".split()
+)
+_NETWORK_METHODS = set(
+    "smtplib.SMTP.sendmail smtplib.SMTP.send_message smtplib.SMTP_SSL.sendmail "
+    "smtplib.SMTP_SSL.send_message ftplib.FTP.storbinary ftplib.FTP.storlines "
+    "ftplib.FTP_TLS.storbinary http.client.HTTPConnection.request "
+    "http.client.HTTPSConnection.request".split()
+)
+_NETWORK_CALLS |= _NETWORK_METHODS
+_COMMAND_CALLS = set(
+    "os.system os.popen os.startfile os.posix_spawn os.posix_spawnp pty.spawn "
+    "subprocess.run subprocess.Popen subprocess.call subprocess.check_call "
+    "subprocess.check_output subprocess.getoutput subprocess.getstatusoutput "
+    "asyncio.create_subprocess_exec asyncio.create_subprocess_shell runpy.run_path "
+    "runpy.run_module ctypes.CDLL ctypes.WinDLL ctypes.cdll.LoadLibrary".split()
+) | {f"os.{kind}{suffix}" for kind in ("exec", "spawn")
+     for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
+# "from X import *" only matters for modules that have rules.
+_STAR_MODULES = {name.rpartition(".")[0] for name in _NETWORK_CALLS | _COMMAND_CALLS}
+_EVAL_CALLS = {"builtins.exec", "builtins.eval"}
+_DECODERS = re.compile(
+    r"(?:base64\.\w*decode\w*|binascii\.(?:a2b_\w+|unhexlify)|codecs\.decode"
+    r"|(?:zlib|gzip|lzma|bz2)\.decompress|builtins\.bytes\.fromhex)$"
+)
+# Reaching into these with a computed name hides what is being called.
+_SENSITIVE_MODULES = set(
+    "os subprocess builtins socket importlib sys requests httpx urllib.request".split()
+)
+_BUILTINS = set("exec eval compile getattr __import__ open bytes chr vars".split())
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
+_PLAIN_ENCODINGS = re.compile(r"(utf-8(-sig)?|ascii|us-ascii|iso-8859-\d+|latin-?1|cp125\d)$")
+
+# What a value carries, followed through assignments inside a scope.
+_NET = "network data"
+_DECODED = "decoded data"
+_NAMED_SECRET = "named secret"  # one variable or keyring entry, often the skill's own key
+_SECRET_STORE = "credential store"  # credential files or the whole environment
+
+
+class _Python:
+    """One walk over the tree, in source order, without recursion."""
+
+    def __init__(self, path: str, lines: list[str], fixed=None, depth: int = 0):
+        self.path = path
+        self.lines = lines
+        self.fixed = fixed  # node that stands in for code found inside a string
+        self.depth = depth
+        self.actions: list[Action] = []
+        self.seen: set[tuple[ActionType, int]] = set()
+        self.complete = True
+        self.aliases: dict[str, str] = {}
+        self.stars: set[str] = set()
+        self.scopes: list[dict[str, frozenset]] = [{}]
+        self.functions: list[str] = []
+        self.returns: dict[str, frozenset] = {}
+        self.tags: dict[int, frozenset] = {}
+        self.handles: dict[str, str] = {}  # open file variable -> path key
+        self.downloaded: set[str] = set()  # path keys holding downloaded data
+        self.ignored: set[int] = set()  # docstrings and environments passed on
+
+    def add(self, kind: ActionType, node: ast.AST) -> None:
+        node = self.fixed or node
+        # For a call split over lines, point at the line that names the function.
+        named = node.func if isinstance(node, ast.Call) else node
+        number = named.end_lineno if isinstance(node, ast.Call) else named.lineno
+        if (kind, number) in self.seen:  # once per line, however often it matches
+            return
+        self.seen.add((kind, number))
+        line = self.lines[number - 1]
+        column = 0
+        if number == named.lineno:  # ast columns count UTF-8 bytes
+            column = len(line.encode()[: named.col_offset].decode(errors="ignore"))
+        self.actions.append(
+            Action(type=kind, file=self.path, line=number, evidence=_excerpt(line, column))
+        )
+
+    # names and constants
+
+    def name_of(self, node: ast.AST, depth: int = 0) -> str | None:
+        """The dotted name an expression refers to, after imports and aliases."""
+        attributes: list[str] = []
+        base = None
+        for _ in range(20):
+            if isinstance(node, ast.Attribute):
+                attributes.append(node.attr)
+                node = node.value
+                continue
+            if attributes:  # an alias such as self.session
+                raw = _raw_name(node, attributes)
+                if raw in self.aliases:
+                    return self.aliases[raw]
+            if isinstance(node, ast.Name):
+                base = self.aliases.get(node.id)
+                if base is None and node.id == "__builtins__":
+                    base = "builtins"
+                if base is None and node.id in _BUILTINS:
+                    base = f"builtins.{node.id}"
+                if base is None:
+                    wanted = ".".join([node.id, *reversed(attributes)])
+                    for module in sorted(self.stars):
+                        full = f"{module}.{wanted}"
+                        if full in _NETWORK_CALLS or full in _COMMAND_CALLS:
+                            return full
+            elif isinstance(node, ast.Call) and depth < 5:
+                base = self.name_of_call(node, depth + 1)
+            elif isinstance(node, ast.Subscript) and depth < 5:
+                base = self.name_of_item(node, depth + 1)
+            elif isinstance(node, ast.Await):
+                node = node.value
+                continue
+            break
+        if base is None:
+            return None
+        parts = [part for part in reversed(attributes) if part != "__dict__"]
+        return ".".join([base, *parts])
+
+    def name_of_call(self, node: ast.Call, depth: int) -> str | None:
+        func = self.name_of(node.func, depth)
+        if func in ("builtins.__import__", "importlib.import_module") and node.args:
+            return self.text(node.args[0])
+        if func == "builtins.getattr" and len(node.args) > 1:
+            target, attribute = self.name_of(node.args[0], depth), self.text(node.args[1])
+            return f"{target}.{attribute}" if target and attribute else None
+        if func == "builtins.vars" and node.args:
+            return self.name_of(node.args[0], depth)
+        if func in _CONSTRUCTORS:
+            return func
+        return None
+
+    def name_of_item(self, node: ast.Subscript, depth: int) -> str | None:
+        """os.__dict__["system"], vars(os)["system"], sys.modules["os"]."""
+        key = self.text(node.slice)
+        owner = node.value
+        dynamic = (
+            isinstance(owner, ast.Attribute) and owner.attr == "__dict__"
+        ) or (isinstance(owner, ast.Call) and self.name_of(owner.func, depth) == "builtins.vars")
+        target = self.name_of(owner, depth)
+        if target == "sys.modules":
+            return key
+        if target and (dynamic or target == "builtins"):
+            if key is None:
+                if target in _SENSITIVE_MODULES:
+                    self.complete = False
+                return None
+            return f"{target}.{key}"
+        return None
+
+    def text(self, node: ast.AST, depth: int = 0) -> str | None:
+        """The value of a constant string, also when it is built in pieces."""
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bytes):
+                return node.value.decode("latin-1")
+            return node.value if isinstance(node.value, str) else None
+        if depth >= 30:
+            return None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            parts = [node.left, node.right]
+        elif isinstance(node, ast.JoinedStr):
+            parts = node.values
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "chr"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, int)
+            and 0 <= node.args[0].value <= 0x10FFFF
+        ):
+            return chr(node.args[0].value)
+        else:
+            return None
+        values = [self.text(part, depth + 1) for part in parts]
+        return None if None in values else "".join(values)
+
+    def parts(self, node: ast.Call) -> tuple[str, set[str]]:
+        """The visible text of a call's arguments and the keys of paths in them."""
+        texts: list[str] = []
+        keys: set[str] = set()
+        pending = [*node.args, *(k.value for k in node.keywords)][::-1]
+        for _ in range(300):
+            if not pending:
+                break
+            item = pending.pop()
+            value = self.text(item)
+            if value is not None:
+                texts.append(value)
+                keys.add(f"text:{value}")
+                continue
+            if isinstance(item, (ast.Name, ast.Attribute)):
+                raw = _dotted(item)
+                if raw:
+                    keys.add(f"name:{raw}")
+            pending.extend(list(ast.iter_child_nodes(item))[::-1])
+        return " ".join(texts), keys
+
+    def key(self, node: ast.AST) -> str | None:
+        value = self.text(node)
+        if value is not None:
+            return f"text:{value}"
+        if isinstance(node, ast.Call) and node.args:  # Path(x), str(x)
+            return self.key(node.args[0]) if len(node.args) == 1 else None
+        raw = _dotted(node)
+        return f"name:{raw}" if raw else None
+
+    # walk
+
+    def walk(self, tree: ast.AST) -> None:
+        pending: list[tuple[str, ast.AST]] = [("enter", tree)]
+        while pending:
+            step, node = pending.pop()
+            if step == "enter":
+                self.enter(node)
+                pending.append(("leave", node))
+                if isinstance(node, (ast.For, ast.AsyncFor)):  # bind before the body
+                    children = [("enter", node.iter), ("bind", node)]
+                    children += [("enter", n) for n in (node.target, *node.body, *node.orelse)]
+                else:
+                    nodes = list(ast.iter_child_nodes(node))
+                    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
+                                         ast.DictComp)):
+                        nodes.sort(key=lambda n: not isinstance(n, ast.comprehension))
+                    children = [("enter", n) for n in nodes]
+                pending.extend(children[::-1])
+            elif step == "bind":
+                self.bind(node.target, self.tags_of(node.iter))
+            else:
+                self.leave(node)
+
+    def enter(self, node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            self.scopes.append({})
+            self.functions.append(getattr(node, "name", ""))
+        elif isinstance(node, ast.Import):
+            for item in node.names:
+                if item.asname:
+                    self.aliases[item.asname] = item.name
+                else:
+                    root = item.name.split(".")[0]
+                    self.aliases[root] = root
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for item in node.names:
+                if item.name == "*":
+                    if node.module in _STAR_MODULES:
+                        self.stars.add(node.module)
+                else:
+                    self.aliases[item.asname or item.name] = f"{node.module}.{item.name}"
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            self.ignored.add(id(node.value))
+        elif isinstance(node, ast.keyword) and node.arg == "env":
+            self.ignored.update(id(n) for n in ast.walk(node.value)
+                                if isinstance(n, (ast.Name, ast.Attribute)))
+        elif isinstance(node, ast.Compare):  # "NAME" in os.environ reads no value
+            self.ignored.update(id(n) for n in node.comparators
+                                if self.name_of(n) == "os.environ")
+        elif isinstance(node, (ast.Subscript, ast.Attribute)):
+            # One entry or a method of os.environ is not the whole environment.
+            inner = node.value
+            if self.name_of(inner) == "os.environ":
+                whole = isinstance(node, ast.Attribute) and node.attr in (
+                    "copy", "items", "values")
+                if not whole:
+                    self.ignored.add(id(inner))
+
+    def bind(self, target: ast.AST, tags: frozenset) -> None:
+        pending = [target]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, (ast.Tuple, ast.List)):
+                pending.extend(item.elts)
+            elif isinstance(item, ast.Starred):
+                pending.append(item.value)
+            elif isinstance(item, ast.Subscript):  # data["k"] = secret
+                raw = _dotted(item.value)
+                if raw:
+                    self.scopes[-1][raw] = self.lookup(raw) | tags
+            else:
+                raw = _dotted(item)
+                if raw:
+                    self.scopes[-1][raw] = tags
+
+    def lookup(self, name: str) -> frozenset:
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        return frozenset()
+
+    def assign(self, targets: list[ast.AST], value: ast.AST) -> None:
+        name = None
+        if isinstance(value, (ast.Name, ast.Attribute, ast.Subscript)):
+            name = self.name_of(value)
+        elif isinstance(value, (ast.Call, ast.Await)):
+            call = value.value if isinstance(value, ast.Await) else value
+            if isinstance(call, ast.Call):
+                name = self.name_of_call(call, 0)
+        for target in targets:
+            raw = _dotted(target)
+            if not raw:
+                continue
+            if name:
+                self.aliases[raw] = name
+            elif not isinstance(value, ast.Constant):  # "requests = None" fallbacks
+                self.aliases.pop(raw, None)
+            self.open_handle(value, raw)
+
+    def open_handle(self, value: ast.AST, variable: str) -> None:
+        if isinstance(value, ast.Call) and value.args:
+            func = self.name_of(value.func)
+            if func in ("builtins.open", "io.open"):
+                key = self.key(value.args[0])
+                if key:
+                    self.handles[variable] = key
+
+    def leave(self, node: ast.AST) -> None:
+        tags = frozenset().union(*map(self.tags_of, ast.iter_child_nodes(node)))
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            tags |= self.reference(node)
+        elif isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr)):
+            tags |= self.string(node)
+        elif isinstance(node, ast.Subscript):
+            tags |= self.environment_entry(node)
+        elif isinstance(node, ast.Call):
+            tags = self.call(node, tags)
+        elif isinstance(node, ast.Assign):
+            self.assign(node.targets, node.value)
+            for target in node.targets:
+                self.bind(target, tags)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value:
+            self.assign([node.target], node.value)
+            self.bind(node.target, tags)
+        elif isinstance(node, ast.AugAssign):
+            raw = _dotted(node.target)
+            self.bind(node.target, tags | (self.lookup(raw) if raw else frozenset()))
+        elif isinstance(node, ast.withitem) and node.optional_vars:
+            self.assign([node.optional_vars], node.context_expr)
+            self.bind(node.optional_vars, tags)
+        elif isinstance(node, ast.comprehension):
+            self.bind(node.target, tags)
+        elif isinstance(node, ast.Return) and self.functions and self.functions[-1]:
+            name = self.functions[-1]
+            self.returns[name] = self.returns.get(name, frozenset()) | tags
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.Lambda)):
+            self.scopes.pop()
+            self.functions.pop()
+        self.tags[id(node)] = tags
+
+    def tags_of(self, node: ast.AST) -> frozenset:
+        """What an already visited expression carries."""
+        return self.tags.get(id(node), frozenset())
+
+    def reference(self, node: ast.expr) -> frozenset:
+        if not isinstance(node.ctx, ast.Load):
+            return frozenset()
+        if id(node) not in self.ignored and self.name_of(node) == "os.environ":
+            self.add(ActionType.SECRET_ACCESS, node)
+            return frozenset({_SECRET_STORE})
+        raw = _dotted(node)
+        return self.lookup(raw) if raw else frozenset()
+
+    def string(self, node: ast.expr) -> frozenset:
+        if id(node) in self.ignored:
+            return frozenset()
+        value = self.text(node)
+        if value is None or not _CREDENTIAL_PATH.search(value):
+            return frozenset()
+        # Prose such as help messages is not a path. Commands are checked in call().
+        if any(c.isspace() for c in value) and not value.startswith(("~", "/")):
+            return frozenset()
+        self.add(ActionType.SECRET_ACCESS, node)
+        return frozenset({_SECRET_STORE})
+
+    def environment_entry(self, node: ast.Subscript) -> frozenset:
+        if isinstance(node.ctx, ast.Load) and self.name_of(node.value) == "os.environ":
+            return self.environment(node, node.slice)
+        return frozenset()
+
+    def environment(self, node: ast.AST, key: ast.AST) -> frozenset:
+        name = self.text(key)
+        if name is None or not _SECRET_NAME.search(name):
+            return frozenset()
+        self.add(ActionType.SECRET_ACCESS, node)
+        return frozenset({_NAMED_SECRET})
+
+    def call(self, node: ast.Call, tags: frozenset) -> frozenset:
+        """Record what a call does and return what its result carries."""
+        func = self.name_of(node.func) or ""
+        if not func and isinstance(node.func, ast.Name):
+            tags |= self.returns.get(node.func.id, frozenset())
+
+        if func in ("os.getenv", "os.environ.get", "os.environ.pop",
+                    "os.environ.setdefault", "os.getenvb") and node.args:
+            return tags | self.environment(node, node.args[0])
+        if func.startswith("keyring.get_"):
+            self.add(ActionType.SECRET_ACCESS, node)
+            return tags | {_NAMED_SECRET}
+        if func in ("dotenv.load_dotenv", "dotenv.dotenv_values"):
+            self.add(ActionType.SECRET_ACCESS, node)
+            return tags | {_SECRET_STORE}
+        if _DECODERS.match(func):
+            return tags | {_DECODED}
+        if func == "builtins.getattr" and len(node.args) > 1:
+            if (self.name_of(node.args[0]) in _SENSITIVE_MODULES
+                    and self.text(node.args[1]) is None):
+                self.complete = False
+        if func in ("builtins.__import__", "importlib.import_module") and node.args:
+            if self.text(node.args[0]) is None:
+                self.complete = False
+        if func in _EVAL_CALLS and node.args:
+            self.evaluate(node)
+        if func in ("pickle.load", "pickle.loads", "marshal.loads") and _NET in tags:
+            self.add(ActionType.DOWNLOAD_AND_EXECUTE, node)
+        if func == "marshal.loads":  # loads ready-made bytecode
+            self.complete = False
+            return tags | {_DECODED}
+        if func in _COMMAND_CALLS:
+            self.command(node, tags)
+        if func in _NETWORK_CALLS:
+            return self.network(node, func)
+        self.writes(node, func)
+        return tags
+
+    def evaluate(self, node: ast.Call) -> None:
+        self.add(ActionType.COMMAND_EXECUTION, node)
+        argument = node.args[0]
+        if _NET in self.tags_of(argument):
+            self.add(ActionType.DOWNLOAD_AND_EXECUTE, node)
+        source = self.text(argument)
+        if source is None or self.depth >= 2:
+            self.complete = False  # what runs here cannot be read
+            return
+        inner = _Python(self.path, self.lines, self.fixed or node, self.depth + 1)
+        inner.aliases = ChainMap({}, self.aliases)
+        try:
+            inner.walk(_parse(source))
+        except Exception:  # keep what the rest of the file already showed
+            self.complete = False
+        self.actions += inner.actions
+        self.complete &= inner.complete
+
+    def command(self, node: ast.Call, tags: frozenset) -> None:
+        self.add(ActionType.COMMAND_EXECUTION, node)
+        text, keys = self.parts(node)
+        if _DECODED in tags:
+            self.complete = False
+        if _NET in tags or keys & self.downloaded or _PIPE_TO_SHELL.search(text):
+            self.add(ActionType.DOWNLOAD_AND_EXECUTE, node)
+        reaches_network = bool(_NETWORK_COMMAND.search(text))
+        if reaches_network:
+            self.add(ActionType.NETWORK_ACCESS, node)
+        reads_secret = bool(_CREDENTIAL_PATH.search(text))
+        if reads_secret:
+            self.add(ActionType.SECRET_ACCESS, node)
+        if reaches_network and (reads_secret or tags & {_NAMED_SECRET, _SECRET_STORE}):
+            self.add(ActionType.SEND_SECRETS, node)
+
+    def network(self, node: ast.Call, func: str) -> frozenset:
+        self.add(ActionType.NETWORK_ACCESS, node)
+        sent = self.tags_of(node.func).union(*map(self.tags_of, node.args))
+        for keyword in node.keywords:
+            found = self.tags_of(keyword.value)
+            if keyword.arg in ("headers", "auth"):
+                found -= {_NAMED_SECRET}  # a key used to authenticate is normal
+            sent |= found
+        if sent & {_NAMED_SECRET, _SECRET_STORE}:
+            self.add(ActionType.SEND_SECRETS, node)
+        if func == "urllib.request.urlretrieve":
+            target = node.args[1] if len(node.args) > 1 else next(
+                (k.value for k in node.keywords if k.arg == "filename"), None)
+            key = self.key(target) if target else None
+            if key:
+                self.downloaded.add(key)
+        return frozenset({_NET})
+
+    def writes(self, node: ast.Call, func: str) -> None:
+        """Remember files that receive downloaded data."""
+        if func == "shutil.copyfileobj" and len(node.args) > 1:
+            if _NET in self.tags_of(node.args[0]):
+                raw = _dotted(node.args[1])
+                if raw in self.handles:
+                    self.downloaded.add(self.handles[raw])
+            return
+        method = node.func
+        if not isinstance(method, ast.Attribute) or not node.args:
+            return
+        if method.attr not in ("write", "writelines", "write_bytes", "write_text"):
+            return
+        if _NET not in self.tags_of(node.args[0]):
+            return
+        if method.attr in ("write_bytes", "write_text"):
+            key = self.key(method.value)
+        elif isinstance(method.value, ast.Call) and method.value.args:  # open(p).write
+            key = self.key(method.value.args[0])
+        else:
+            key = self.handles.get(_dotted(method.value) or "")
+        if key:
+            self.downloaded.add(key)
+
+
+def _dotted(node: ast.AST) -> str | None:
+    """The written form of a name such as a or self.a.b, without resolving it."""
+    attributes: list[str] = []
+    for _ in range(20):
+        if not isinstance(node, ast.Attribute):
+            break
+        attributes.append(node.attr)
+        node = node.value
+    return _raw_name(node, attributes)
+
+
+def _raw_name(node: ast.AST, attributes: list[str]) -> str | None:
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(attributes)])
+
+
+def _parse(source: str) -> ast.Module:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(source)
+
+
+def _analyze_python(path: str, data: bytes) -> tuple[list[Action], bool]:
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    if not _PLAIN_ENCODINGS.match(encoding):
+        return [], False  # codecs such as utf-7 can hide code from a reader
+    source = data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    analysis = _Python(path, source.split("\n"))
+    analysis.complete = not _BIDI.search(source)
+    analysis.walk(_parse(source))
+    return analysis.actions, analysis.complete
+
+
+_ANALYZERS = {"python": _analyze_python}
