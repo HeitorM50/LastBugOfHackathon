@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# root-anchored: eval/skills may contain node_modules on purpose
+/frontend/node_modules/
+/frontend/dist/
