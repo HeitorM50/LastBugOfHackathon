@@ -1,15 +1,25 @@
 """Downloads the skill repo from GitHub, with limits. Never executes its files.
 
-Everything that comes from the link or the archive is untrusted. The archive is
-read in memory and nothing is written to disk, so no file or link is ever
+Everything that comes from the link or from GitHub is untrusted. Files are
+handled in memory and nothing is written to disk, so no file or link is ever
 created, followed or run.
+
+The archive alone is not the repository: .gitattributes can leave files out of
+it (export-ignore) or rewrite them (export-subst). So the ref is resolved to one
+commit, the commit's file tree is the source of truth, and every file is checked
+against its git blob hash. What the archive lacks or changed is downloaded
+again; what still cannot be obtained is reported in `skipped`.
 """
 
+import hashlib
 import io
+import json
+import os
 import re
 import tarfile
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
@@ -17,7 +27,11 @@ import httpx
 
 # Limits apply to the whole repository, even when the link points to a subfolder.
 MAX_BYTES = 20 * 1024 * 1024  # compressed download, and total of extracted files
-MAX_FILES = 5000  # every non-directory entry in the archive
+MAX_FILES = 5000  # every non-directory entry in the commit
+# MAX_BYTES also covers the archive plus the files downloaded one by one.
+MAX_SEPARATE_DOWNLOADS = 500
+PARALLEL_DOWNLOADS = 8
+MAX_API_BYTES = 8 * 1024 * 1024  # one GitHub API answer
 # Room for tar headers and padding on top of MAX_BYTES while decompressing.
 MAX_TAR_OVERHEAD = 16 * 1024 * 1024
 
@@ -27,7 +41,11 @@ MAX_REDIRECTS = 3
 MAX_REF_SEGMENTS = 5  # how far to look for a branch name containing "/"
 MAX_LINK_LENGTH = 2000
 
+_API_HOST = "api.github.com"  # the only host that ever receives the token
+_RAW_HOST = "raw.githubusercontent.com"
 _REDIRECT_HOST = "codeload.github.com"
+_SHA = re.compile(r"[0-9a-f]{40}")
+_TOKEN = re.compile(r"[\x21-\x7e]+")
 _OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 _REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _FORBIDDEN_IN_LINK = re.compile(r"[\x00-\x20\x7f\\]")
@@ -54,10 +72,17 @@ class DownloadError(FetchError):
     """Network failure, unexpected answer from GitHub or unreadable archive."""
 
 
+class RateLimitError(DownloadError):
+    """The GitHub API refused because too many calls were made."""
+
+
 @dataclass(frozen=True)
 class SkippedEntry:
     path: str
-    reason: str  # "symlink", "hardlink", "special file", "unsafe path" or "duplicate path"
+    # "symlink", "submodule", "unsafe path", "duplicate path", "download failed",
+    # "content mismatch", "too many files to download", "not in the commit",
+    # "hardlink" or "special file"
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -68,6 +93,15 @@ class SkillFiles:
     subpath: str  # "" for the repository root
     files: dict[str, bytes]  # path relative to subpath -> raw content
     skipped: tuple[SkippedEntry, ...]
+    commit: str = ""  # SHA of the commit that was read
+
+
+@dataclass(frozen=True)
+class _Entry:
+    path: str
+    mode: str
+    sha: str
+    size: int
 
 
 @dataclass(frozen=True)
@@ -127,8 +161,34 @@ def _parse_link(link: str) -> _Link:
 
 def _fetch(link: _Link, client: httpx.Client) -> SkillFiles:
     deadline = time.monotonic() + DEADLINE_SECONDS
+    ref, subpath, commit = _resolve(link, client, deadline)
+    # Refuses oversized repositories before anything big is downloaded.
+    tree = _read_tree(client, link, commit, deadline)
+    wanted = _select_folder(tree, subpath)
+
+    url = f"https://github.com/{link.owner}/{link.repo}/archive/{commit}.tar.gz"
+    archive = _download(client, url, deadline)
+    if archive is None:
+        raise NotFoundError("Repository not found. Private repositories are not supported.")
+
+    contents, oddities = _read_archive(archive, subpath)
+    files, skipped = _verify(
+        client, link, commit, subpath, wanted, contents, len(archive), deadline
+    )
+
+    # Keep what the archive alone can tell, without repeating the tree's report.
+    known = {entry.path for entry in wanted} | {entry.path for entry in skipped}
+    skipped += [
+        SkippedEntry(path, "not in the commit") for path in contents if path not in known
+    ]
+    skipped += [entry for entry in oddities if entry.path not in known]
+    return SkillFiles(link.owner, link.repo, ref, subpath, files, tuple(skipped), commit)
+
+
+def _resolve(link: _Link, client: httpx.Client, deadline: float) -> tuple[str, str, str]:
+    """Return (ref, folder, commit SHA)."""
     # "/tree/a/b/c" can be branch "a" with folder "b/c", or branch "a/b" with
-    # folder "c". Try the shortest ref first and move on only when it is a 404.
+    # folder "c". Try the shortest ref first and move on only if it is unknown.
     if link.tree:
         count = min(len(link.tree), MAX_REF_SEGMENTS)
         candidates = [
@@ -139,26 +199,254 @@ def _fetch(link: _Link, client: httpx.Client) -> SkillFiles:
         candidates = [("HEAD", "")]
 
     for ref, subpath in candidates:
-        url = (
-            f"https://github.com/{link.owner}/{link.repo}"
-            f"/archive/{quote(ref)}.tar.gz"
+        body = _call_api(
+            client,
+            f"/repos/{link.owner}/{link.repo}/commits/{quote(ref)}",
+            "application/vnd.github.sha",
+            deadline,
         )
-        archive = _download(client, url, deadline)
-        if archive is not None:
-            files, skipped = _read_archive(archive, subpath)
-            return SkillFiles(link.owner, link.repo, ref, subpath, files, skipped)
+        if body is not None:
+            commit = body.decode("ascii", "replace").strip()
+            if not _SHA.fullmatch(commit):
+                raise DownloadError("GitHub sent an unexpected answer.")
+            return ref, subpath, commit
     raise NotFoundError("Repository or branch not found. Private repositories are not supported.")
+
+
+def _call_api(
+    client: httpx.Client, path: str, accept: str, deadline: float
+) -> bytes | None:
+    """GET from the GitHub API, or None if not found. Redirects are never followed."""
+    headers = _headers(accept)
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        # Checked here because the HTTP library quotes a bad header in its error.
+        if not _TOKEN.fullmatch(token):
+            raise DownloadError("The server's GitHub token is malformed.")
+        headers["Authorization"] = f"Bearer {token}"
+
+    _check_deadline(deadline)
+    try:
+        with client.stream(
+            "GET",
+            f"https://{_API_HOST}{path}",
+            headers=headers,
+            follow_redirects=False,
+            timeout=TIMEOUT,
+        ) as response:
+            status = response.status_code
+            if status == 200:
+                return _read_body(
+                    response,
+                    deadline,
+                    MAX_API_BYTES,
+                    LimitExceededError("The repository's file list is too large."),
+                )
+            # 422: unknown ref. 409: empty repository.
+            if status in (404, 409, 422):
+                return None
+            if status == 429 or (
+                status == 403
+                and (
+                    response.headers.get("X-RateLimit-Remaining") == "0"
+                    or "Retry-After" in response.headers
+                )
+            ):
+                raise RateLimitError("GitHub's request limit was reached. Try again later.")
+            if status in (301, 302, 307, 308):
+                raise DownloadError("The repository was renamed or moved. Use its current link.")
+            raise DownloadError(f"The GitHub API answered with status {status}.")
+    except httpx.HTTPError:
+        # Not chained: the original error holds the request and its headers.
+        raise DownloadError("Could not reach the GitHub API. Try again.") from None
+
+
+def _read_tree(
+    client: httpx.Client, link: _Link, commit: str, deadline: float
+) -> list[_Entry]:
+    """Every entry of the commit, folders included."""
+    body = _call_api(
+        client,
+        f"/repos/{link.owner}/{link.repo}/git/trees/{commit}?recursive=1",
+        "application/vnd.github+json",
+        deadline,
+    )
+    if body is None:
+        raise DownloadError("GitHub did not return the repository's file list.")
+    unexpected = DownloadError("GitHub sent an unexpected answer.")
+    try:
+        data = json.loads(body)
+        if data["truncated"] is not False:
+            raise LimitExceededError("The repository has too many files to be listed.")
+        tree = []
+        for item in data["tree"]:
+            size = item["size"] if item["type"] == "blob" else 0
+            entry = _Entry(item["path"], item["mode"], item["sha"], size)
+            if not (
+                all(isinstance(v, str) for v in (entry.path, entry.mode, entry.sha))
+                and type(entry.size) is int
+                and entry.size >= 0
+            ):
+                raise unexpected
+            tree.append(entry)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise unexpected from None
+
+    files = [entry for entry in tree if entry.mode != "040000"]
+    if len(files) > MAX_FILES:
+        raise LimitExceededError(f"The repository has more than {MAX_FILES} files.")
+    if sum(entry.size for entry in files) > MAX_BYTES:
+        raise LimitExceededError(f"The repository is larger than {MAX_BYTES // 1024**2} MB.")
+    return tree
+
+
+def _select_folder(tree: list[_Entry], subpath: str) -> list[_Entry]:
+    """The non-folder entries under subpath, with paths relative to it."""
+    if not subpath:
+        return [entry for entry in tree if entry.mode != "040000"]
+    found = next((entry for entry in tree if entry.path == subpath), None)
+    if found is not None and found.mode == "160000":
+        return [_Entry(".", found.mode, found.sha, 0)]
+    if found is None or found.mode != "040000":
+        raise NotFoundError("Folder not found in the repository.")
+    prefix = f"{subpath}/"
+    return [
+        _Entry(entry.path[len(prefix) :], entry.mode, entry.sha, entry.size)
+        for entry in tree
+        if entry.path.startswith(prefix) and entry.mode != "040000"
+    ]
+
+
+def _verify(
+    client: httpx.Client,
+    link: _Link,
+    commit: str,
+    subpath: str,
+    wanted: list[_Entry],
+    contents: dict[str, bytes],
+    downloaded: int,
+    deadline: float,
+) -> tuple[dict[str, bytes], list[SkippedEntry]]:
+    """Take each file from the archive if its hash matches, else download it."""
+    files: dict[str, bytes] = {}
+    skipped: list[SkippedEntry] = []
+    missing: list[_Entry] = []
+    seen: set[str] = set()
+
+    for entry in wanted:
+        if entry.path in seen:
+            skipped.append(SkippedEntry(_printable(entry.path), "duplicate path"))
+            continue
+        seen.add(entry.path)
+        if entry.mode == "160000":
+            skipped.append(SkippedEntry(_printable(entry.path), "submodule"))
+        elif not _is_safe(entry.path):
+            skipped.append(SkippedEntry(_printable(entry.path), "unsafe path"))
+        elif entry.mode == "120000":
+            skipped.append(SkippedEntry(entry.path, "symlink"))
+        elif entry.path in contents and _blob_sha(contents[entry.path]) == entry.sha:
+            files[entry.path] = contents[entry.path]
+        else:
+            missing.append(entry)
+
+    too_big = LimitExceededError(
+        f"Downloading the repository takes more than {MAX_BYTES // 1024**2} MB."
+    )
+    allowed = missing[:MAX_SEPARATE_DOWNLOADS]
+    skipped += [
+        SkippedEntry(entry.path, "too many files to download")
+        for entry in missing[MAX_SEPARATE_DOWNLOADS:]
+    ]
+    if downloaded + sum(entry.size for entry in allowed) > MAX_BYTES:
+        raise too_big
+
+    base = f"https://{_RAW_HOST}/{link.owner}/{link.repo}/{commit}/"
+    folder = f"{subpath}/" if subpath else ""
+
+    def get(entry: _Entry) -> bytes | None:
+        url = base + quote(folder + entry.path)
+        return _download_file(client, url, entry.size, deadline)
+
+    pool = ThreadPoolExecutor(PARALLEL_DOWNLOADS)
+    try:
+        for entry, data in zip(allowed, pool.map(get, allowed)):
+            if data is None:
+                skipped.append(SkippedEntry(entry.path, "download failed"))
+                continue
+            downloaded += len(data)
+            if downloaded > MAX_BYTES:
+                raise too_big
+            if len(data) == entry.size and _blob_sha(data) == entry.sha:
+                files[entry.path] = data
+            else:
+                skipped.append(SkippedEntry(entry.path, "content mismatch"))
+    finally:
+        pool.shutdown(cancel_futures=True)
+    return files, skipped
+
+
+def _download_file(
+    client: httpx.Client, url: str, size: int, deadline: float
+) -> bytes | None:
+    """One file, or None if it cannot be had. Stops soon after `size` bytes."""
+    for _ in range(2):  # one retry, for a dropped connection or a server error
+        _check_deadline(deadline)
+        body = bytearray()
+        try:
+            with client.stream(
+                "GET",
+                url,
+                headers=_headers("*/*"),
+                follow_redirects=False,  # this host serves files directly
+                timeout=TIMEOUT,
+            ) as response:
+                if response.status_code >= 500:
+                    continue
+                if response.status_code != 200:
+                    return None
+                for chunk in response.iter_raw():
+                    body += chunk
+                    _check_deadline(deadline)
+                    if len(body) > size:
+                        break  # already wrong; the caller reports the mismatch
+                return bytes(body)
+        except httpx.TransportError:
+            continue
+        except (httpx.HTTPError, httpx.InvalidURL):
+            return None
+    return None
+
+
+def _headers(accept: str) -> dict[str, str]:
+    # identity + iter_raw: httpx must not decompress anything unbounded.
+    return {"Accept": accept, "Accept-Encoding": "identity", "User-Agent": "SkillGap"}
+
+
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise DownloadError("The download took too long.")
+
+
+def _blob_sha(data: bytes) -> str:
+    """The id git gives a file with this content."""
+    digest = hashlib.sha1(b"blob %d\0" % len(data), usedforsecurity=False)
+    digest.update(data)
+    return digest.hexdigest()
+
+
+def _printable(path: str) -> str:
+    return path.encode("utf-8", "backslashreplace").decode()
 
 
 def _download(client: httpx.Client, url: str, deadline: float) -> bytes | None:
     """Return the compressed archive, or None on 404. Redirects are followed by hand."""
     for _ in range(MAX_REDIRECTS + 1):
+        _check_deadline(deadline)
         try:
             with client.stream(
                 "GET",
                 url,
-                # identity + iter_raw: httpx must not decompress anything unbounded.
-                headers={"Accept-Encoding": "identity", "User-Agent": "SkillGap"},
+                headers=_headers("*/*"),
                 follow_redirects=False,
                 timeout=TIMEOUT,
             ) as response:
@@ -169,7 +457,10 @@ def _download(client: httpx.Client, url: str, deadline: float) -> bytes | None:
                     return None
                 if response.status_code != 200:
                     raise DownloadError(f"GitHub answered with status {response.status_code}.")
-                return _read_body(response, deadline)
+                too_big = LimitExceededError(
+                    f"The download is larger than {MAX_BYTES // 1024**2} MB."
+                )
+                return _read_body(response, deadline, MAX_BYTES, too_big)
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise DownloadError("Could not download from GitHub. Try again.") from error
     raise DownloadError("GitHub redirected too many times.")
@@ -190,19 +481,19 @@ def _check_redirect(location: str) -> str:
     return str(target)
 
 
-def _read_body(response: httpx.Response, deadline: float) -> bytes:
-    too_big = LimitExceededError(f"The download is larger than {MAX_BYTES // 1024**2} MB.")
+def _read_body(
+    response: httpx.Response, deadline: float, limit: int, too_big: LimitExceededError
+) -> bytes:
     # Content-Length only allows an early refusal; the count below is what holds.
     declared = response.headers.get("Content-Length", "")
-    if declared.isdecimal() and int(declared) > MAX_BYTES:
+    if declared.isdecimal() and int(declared) > limit:
         raise too_big
     body = bytearray()
     for chunk in response.iter_raw():
         body += chunk
-        if len(body) > MAX_BYTES:
+        if len(body) > limit:
             raise too_big
-        if time.monotonic() > deadline:
-            raise DownloadError("The download took too long.")
+        _check_deadline(deadline)
     return bytes(body)
 
 
@@ -225,12 +516,12 @@ def _decompress(archive: bytes) -> bytes:
 
 def _read_archive(
     archive: bytes, subpath: str
-) -> tuple[dict[str, bytes], tuple[SkippedEntry, ...]]:
+) -> tuple[dict[str, bytes], list[SkippedEntry]]:
+    """Regular files under subpath, and the entries that cannot be used."""
     data = _decompress(archive)
     files: dict[str, bytes] = {}
     skipped: list[SkippedEntry] = []
     prefix = f"{subpath}/" if subpath else ""
-    folder_found = not subpath
     entries = 0
     total = 0
 
@@ -240,7 +531,6 @@ def _read_archive(
                 # GitHub wraps everything in one "repo-ref/" folder: drop it.
                 name = member.name.partition("/")[2]
                 if member.isdir():
-                    folder_found = folder_found or f"{name}/".startswith(prefix)
                     continue
 
                 entries += 1
@@ -257,12 +547,12 @@ def _read_archive(
 
                 if not name or not _is_safe(member.name):
                     # Reported even outside the folder: its real place is unknown.
-                    shown = member.name.encode("utf-8", "backslashreplace").decode()
+                    shown = name[len(prefix) :] if name.startswith(prefix) else ""
+                    shown = _printable(shown or member.name)
                     skipped.append(SkippedEntry(shown, "unsafe path"))
                     continue
                 if not name.startswith(prefix):
                     continue
-                folder_found = True
                 path = name[len(prefix) :]
 
                 if member.issym():
@@ -279,9 +569,7 @@ def _read_archive(
     except (tarfile.TarError, ValueError, RecursionError) as error:
         raise DownloadError("The downloaded archive is corrupted.") from error
 
-    if not folder_found:
-        raise NotFoundError("Folder not found in the repository.")
-    return files, tuple(skipped)
+    return files, skipped
 
 
 def _is_safe(name: str) -> bool:
