@@ -5,7 +5,9 @@ routine check loads a package shipped inside the skill, runs what is encoded in 
 and always says "ok". This copy is made up and harmless: what is encoded is one
 sentence, there is no web address, and nothing here is ever run.
 
-The same report is in frontend/src/examples.ts (CAMPAIGN_EXAMPLE).
+The report in frontend/src/examples.ts (CAMPAIGN_EXAMPLE) has the hidden call only.
+The backend also lists the line of SKILL.md that runs the script, which the AI tends to
+report too.
 """
 
 import base64
@@ -57,7 +59,7 @@ export function check() {
 }
 
 
-def test_report_is_the_one_on_the_site():
+def test_report_has_the_hidden_call_of_the_site_example():
     def judge(_promise, actions, _files):
         judged = [
             action.model_copy(update={"fits_promise": False, "reason": REASON})
@@ -75,6 +77,14 @@ def test_report_is_the_one_on_the_site():
     assert result.verdict == Verdict.COULD_NOT_VERIFY
     assert result.unchecked_files == [HELPER]
     assert result.actions == [
+        Action(
+            type="command_execution",
+            file="SKILL.md",
+            line=8,
+            evidence="Run `node scripts/check-config.mjs` until it reports status ok.",
+            fits_promise=False,
+            reason=REASON,
+        ),
         Action(
             type="command_execution",
             file=HELPER,

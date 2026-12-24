@@ -161,3 +161,40 @@ def test_files_that_are_not_a_skill_are_an_error(ai):
     ai.read = SkillFileError("No SKILL.md was found.")
     with pytest.raises(SkillFileError):
         analyze_files({"a.py": NET})
+
+
+DOCUMENTED = SKILL + b"\n```bash\nmake tidy\n```\n"
+
+
+def test_commands_of_the_text_are_judged_even_when_the_ai_lists_none(ai):
+    ai.fits = False
+    result = analyze_files({"SKILL.md": DOCUMENTED})
+    assert [(a.line, a.type) for a in result.actions] == [(7, ActionType.COMMAND_EXECUTION)]
+    assert [a.line for a in ai.judged[1]] == [7]
+    assert result.verdict == Verdict.UNEXPLAINED
+
+
+def test_a_command_the_ai_also_lists_is_one_action(ai):
+    ai.read = Reading(
+        ai.read.promise,
+        [Instruction(ActionType.COMMAND_EXECUTION, "SKILL.md", "make tidy")],
+        "m",
+    )
+    result = analyze_files({"SKILL.md": DOCUMENTED})
+    assert [a.line for a in result.actions] == [7]
+
+
+def test_without_the_ai_a_command_of_the_text_is_listed_and_not_verified(ai):
+    ai.read = AIError("busy")
+    result = analyze_files({"SKILL.md": DOCUMENTED})
+    assert [a.line for a in result.actions] == [7]
+    assert result.verdict == Verdict.COULD_NOT_VERIFY
+
+
+@pytest.mark.parametrize("skill", [SKILL, b"No header.\n"])
+def test_a_stated_purpose_is_shown_when_the_ai_finds_none(ai, skill):
+    ai.read = Reading(Promise(summary=NO_PROMISE, quote=""), [], "m")
+    result = analyze_files({"SKILL.md": skill})
+    assert result.promise.summary == (
+        "Formats text files." if skill == SKILL else NO_PROMISE
+    )

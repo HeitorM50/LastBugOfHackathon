@@ -5,11 +5,13 @@ only what the rules found, `ai_ran` is False and the verdict is never "matches":
 nobody compared the actions with the promise.
 """
 
+import textwrap
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from app import timing
 from app.ai import (
+    NO_PROMISE,
     AIError,
     Judgement,
     Reading,
@@ -18,6 +20,7 @@ from app.ai import (
     read_skill,
 )
 from app.extract import extract_actions, is_data
+from app.extract_docs import document_actions
 from app.schemas import Action, Promise, Verdict
 from app.verdict import decide_verdict
 from app.verify import check_quotes, find_quote
@@ -54,7 +57,9 @@ def analyze_files(
     files = dict(files)
     with timing.step("rules"):
         extraction = extract_actions(files)
-    actions = extraction.actions
+        # Commands written in the text. The AI lists them differently each time, so
+        # the plain ones are found here too and always judged.
+        actions = _merge(extraction.actions, document_actions(files))
     unchecked = {*extraction.unchecked_files, *skipped}
     promise = Promise(summary="", quote="")
     models: list[str] = []
@@ -78,6 +83,10 @@ def analyze_files(
                 stated = ""
                 unchecked.add(reading.main)  # there is no promise to compare with
         promise = promise.model_copy(update={"quote": stated})
+        # The AI sometimes finds no purpose in a SKILL.md that states one in its header.
+        if promise.summary == NO_PROMISE and described:
+            shown = textwrap.shorten(described, 300, placeholder=" ...")
+            promise = promise.model_copy(update={"summary": shown})
         actions = _merge(actions, ordered)
         # Only words that are in SKILL.md count. The AI wrote the summary after reading
         # every file, so another file may have told it what to write.
@@ -150,9 +159,9 @@ def _description(skill: bytes) -> str:
     return text
 
 
-def _merge(found: list[Action], ordered: list[Action]) -> list[Action]:
-    """The actions of the scripts and of the instructions, one per file, line and type."""
-    merged = {(a.file, a.line, a.type.value): a for a in [*ordered, *found]}
+def _merge(found: list[Action], others: list[Action]) -> list[Action]:
+    """Both lists, one action per file, line and type. `found` wins over `others`."""
+    merged = {(a.file, a.line, a.type.value): a for a in [*others, *found]}
     return [merged[key] for key in sorted(merged)]
 
 
