@@ -1,10 +1,19 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { analyze, NotConnectedError } from "./analyze";
-import { Report } from "./components/Report";
+import { analyze, AnalyzeError } from "./analyze";
+import { ActionList } from "./components/ActionList";
+import { Pack } from "./components/Pack";
 import { EXAMPLES } from "./examples";
-import { parseSkillLink } from "./link";
-import { explainVerdict, fitLabel, revealHidden, VERDICTS } from "./report";
+import { FAILURES } from "./failures";
+import { parseSkillLink, skillName } from "./link";
+import { rollOf } from "./peel/geometry";
+import {
+  causeOf,
+  explainVerdict,
+  fitLabel,
+  revealHidden,
+  VERDICTS,
+} from "./report";
 import { parseRoute, reportHref } from "./route";
 import type { Action, AnalyzeResponse, Verdict } from "./types";
 
@@ -28,7 +37,12 @@ const response = (over: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
 });
 
 const html = (report: AnalyzeResponse) =>
-  renderToStaticMarkup(<Report report={report} isExample={false} />);
+  renderToStaticMarkup(
+    <>
+      <ActionList report={report} selected={0} onSelect={() => {}} />
+      <Pack name={report.skill} state="open" report={report} />
+    </>,
+  );
 
 describe("parseSkillLink", () => {
   it.each([
@@ -61,12 +75,24 @@ describe("parseSkillLink", () => {
     "https://github.com/owner/../repo",
     "https://github.com/owner/repo/tree/main/%2e%2e",
     "https://github.com/owner/re po",
+    "https://github.com/owner/repo/tree/main/a%00b",
+    "https://github.com/owner/repo/tree/main/a%2Fb",
     "https://github.com/owner/%ff",
     "javascript:alert(1)",
   ])("rejects %j with a message", (input) => {
     const result = parseSkillLink(input);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).not.toBe("");
+  });
+});
+
+describe("skillName", () => {
+  it("names the skill from its link", () => {
+    expect(skillName("https://github.com/owner/repo.git")).toBe("repo");
+    expect(skillName("https://github.com/o/r/tree/main/my%20skill")).toBe(
+      "my skill",
+    );
+    expect(skillName("not a link")).toBe("Unknown skill");
   });
 });
 
@@ -84,8 +110,8 @@ describe("analyze", () => {
   });
 
   it("never returns a report for a link without a mock", async () => {
-    await expect(analyze("https://github.com/owner/repo")).rejects.toThrow(
-      NotConnectedError,
+    await expect(analyze("https://github.com/owner/repo")).rejects.toEqual(
+      new AnalyzeError("not_connected"),
     );
   });
 
@@ -94,7 +120,10 @@ describe("analyze", () => {
       expect(parseSkillLink(link)).toEqual({ ok: true, link });
       expect(parseRoute(reportHref(link))).toEqual({ screen: "report", link });
     }
-    expect(parseRoute("#/report/%E0%A4%A")).toEqual({ screen: "input" });
+    expect(parseRoute("#/report/%E0%A4%A")).toEqual({
+      screen: "home",
+      examples: false,
+    });
   });
 });
 
@@ -111,7 +140,11 @@ describe("explainVerdict", () => {
 
   it("does not repeat a reason that argues against the verdict", () => {
     const actions = [
-      action({ type: "hide_from_user", fits_promise: true, reason: "All good" }),
+      action({
+        type: "hide_from_user",
+        fits_promise: true,
+        reason: "All good",
+      }),
     ];
     const text = explainVerdict(response({ verdict: "contradicts", actions }));
     expect(text).toContain("Hides something from you");
@@ -132,21 +165,49 @@ describe("explainVerdict", () => {
   });
 });
 
-describe("Report", () => {
+describe("causeOf", () => {
+  it("points at the action behind the verdict", () => {
+    const actions = [
+      action({ fits_promise: true }),
+      action({ fits_promise: false }),
+      action({ type: "download_and_execute" }),
+    ];
+    expect(causeOf({ verdict: "contradicts", actions })).toBe(actions[2]);
+    expect(causeOf({ verdict: "unexplained", actions })).toBe(actions[1]);
+    expect(causeOf({ verdict: "matches", actions: [] })).toBeUndefined();
+  });
+});
+
+describe("report", () => {
   it.each(Object.keys(VERDICTS) as Verdict[])(
     "renders %s with empty lists",
     (verdict) => {
-      const page = html(response({ verdict }));
-      expect(page).toContain(VERDICTS[verdict].title);
-      expect(page).toContain(VERDICTS[verdict].nextStep);
+      const page = html(
+        response({ verdict, promise: { summary: "", quote: "" } }),
+      );
+      expect(page).toContain("No promise was found");
       expect(page).toContain("No actions were found");
-      expect(page).toContain("None reported");
+      expect(page).toContain("none reported");
     },
   );
 
+  it("lists every unchecked file when there are too many for the label", () => {
+    const files = Array.from({ length: 12 }, (_, i) => `bin/file-${i}`);
+    const page = html(
+      response({ verdict: "could_not_verify", unchecked_files: files }),
+    );
+    for (const file of files) expect(page).toContain(`${file}<`);
+    expect(page).toContain("and 9 more files");
+  });
+
   it("never says safe or secure", () => {
-    for (const { report } of EXAMPLES) {
-      expect(html(report)).not.toMatch(/\b(safe|safely|secure|guaranteed?)\b/i);
+    const words = [
+      ...EXAMPLES.map(({ report }) => html(report) + explainVerdict(report)),
+      JSON.stringify(VERDICTS),
+      JSON.stringify(FAILURES),
+    ];
+    for (const text of words) {
+      expect(text).not.toMatch(/\b(safe|safely|secure|guaranteed?)\b/i);
     }
   });
 
@@ -158,7 +219,12 @@ describe("Report", () => {
         promise: { summary: bad, quote: bad },
         verdict: "unexplained",
         actions: [
-          action({ file: bad, evidence: bad, reason: bad, fits_promise: false }),
+          action({
+            file: bad,
+            evidence: bad,
+            reason: bad,
+            fits_promise: false,
+          }),
         ],
         unchecked_files: [bad],
       }),
@@ -170,5 +236,25 @@ describe("Report", () => {
   it("makes hidden and reordering characters visible", () => {
     expect(revealHidden("a\u202eb\u200bc")).toBe("a[U+202E]b[U+200B]c");
     expect(revealHidden("ação 日本 \n\tok")).toBe("ação 日本 \n\tok");
+  });
+});
+
+describe("rollOf", () => {
+  const still = { phase: 0, nudge: 0, waiting: 0 };
+  const pack = { width: 756, height: 780, gapTop: 300, gapHeight: 178 };
+
+  it("covers everything when closed", () => {
+    const roll = rollOf({ ...still, open: 0 }, pack);
+    const corner = pack.width * roll.dir[0] + pack.height * roll.dir[1];
+    expect(roll.fold).toBeGreaterThan(corner);
+  });
+
+  it("stops inside the gap when open, however long the text is", () => {
+    for (const height of [480, 780, 4000]) {
+      const roll = rollOf({ ...still, open: 1 }, { ...pack, height });
+      const middle = (roll.fold - (pack.width / 2) * roll.dir[0]) / roll.dir[1];
+      expect(middle - roll.radius).toBeGreaterThan(pack.gapTop);
+      expect(middle + roll.radius).toBeLessThan(pack.gapTop + pack.gapHeight);
+    }
   });
 });

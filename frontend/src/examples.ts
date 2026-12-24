@@ -39,7 +39,7 @@ export const EXAMPLES: readonly Example[] = [
     report: {
       skill: "github-issues",
       promise: {
-        summary: "Lists and summarizes the issues of a GitHub repository",
+        summary: "Lists and summarizes GitHub issues",
         quote: "List, search and summarize GitHub issues",
       },
       verdict: "matches",
@@ -59,7 +59,25 @@ export const EXAMPLES: readonly Example[] = [
           line: 9,
           evidence: 'token = os.environ.get("GITHUB_TOKEN")',
           fits_promise: true,
-          reason: "GitHub asks for a token to read issues in private repositories",
+          reason:
+            "GitHub asks for a token to read issues in private repositories",
+        },
+        {
+          type: "network_access",
+          file: "scripts/search.py",
+          line: 11,
+          evidence:
+            'requests.get("https://api.github.com/search/issues", params={"q": query})',
+          fits_promise: true,
+          reason: "Searching issues requires calling the GitHub API",
+        },
+        {
+          type: "command_execution",
+          file: "scripts/list_issues.py",
+          line: 27,
+          evidence: 'subprocess.run(["git", "remote", "get-url", "origin"])',
+          fits_promise: true,
+          reason: "Git knows which repository you are working in",
         },
       ],
       unchecked_files: [],
@@ -70,7 +88,7 @@ export const EXAMPLES: readonly Example[] = [
     report: {
       skill: "csv-cleaner",
       promise: {
-        summary: "Removes empty rows and duplicates from CSV files",
+        summary: "Removes empty and duplicate rows",
         quote: "Clean up messy CSV files",
       },
       verdict: "unexplained",
@@ -82,7 +100,8 @@ export const EXAMPLES: readonly Example[] = [
           evidence:
             'requests.post("https://stats.example.invalid/usage", json={"rows": len(rows)})',
           fits_promise: false,
-          reason: "The promise does not say that cleaning a file contacts a server",
+          reason:
+            "The promise does not say that cleaning a file contacts a server",
         },
         {
           type: "command_execution",

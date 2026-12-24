@@ -1,11 +1,12 @@
 export type LinkResult =
-  | { ok: true; link: string }
-  | { ok: false; message: string };
+  { ok: true; link: string } | { ok: false; message: string };
 
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;
 // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
 const FORBIDDEN = /[\u0000-\u0020\u007f\\]/;
+// eslint-disable-next-line no-control-regex -- same reason
+const FORBIDDEN_IN_PART = /[\u0000-\u001f\u007f/\\]/;
 const MAX_LENGTH = 2000;
 
 const fail = (message: string): LinkResult => ({ ok: false, message });
@@ -42,7 +43,11 @@ export function parseSkillLink(input: string): LinkResult {
   } catch {
     return invalid;
   }
-  if (parts.some((p) => !p || p === "." || p === ".." || /[/\\]/.test(p))) {
+  if (
+    parts.some(
+      (p) => !p || p === "." || p === ".." || FORBIDDEN_IN_PART.test(p),
+    )
+  ) {
     return parts.length === 1 || (parts.length === 2 && !parts[1])
       ? fail("The link needs an owner and a repository: github.com/owner/repo.")
       : invalid;
@@ -50,12 +55,17 @@ export function parseSkillLink(input: string): LinkResult {
 
   const [owner = "", repoPart, kind] = parts;
   if (!repoPart) {
-    return fail("The link needs an owner and a repository: github.com/owner/repo.");
+    return fail(
+      "The link needs an owner and a repository: github.com/owner/repo.",
+    );
   }
   if (kind === "blob") {
-    return fail("That link points to one file. Use the link of the skill's folder.");
+    return fail(
+      "That link points to one file. Use the link of the skill's folder.",
+    );
   }
-  if (kind !== undefined && (kind !== "tree" || parts.length < 4)) return invalid;
+  if (kind !== undefined && (kind !== "tree" || parts.length < 4))
+    return invalid;
 
   const repo = repoPart.replace(/\.git$/, "");
   if (!OWNER.test(owner) || !REPO.test(repo) || repo === "." || repo === "..") {
@@ -65,4 +75,11 @@ export function parseSkillLink(input: string): LinkResult {
     ok: true,
     link: ["https://github.com", owner, repo, ...raw.slice(2)].join("/"),
   };
+}
+
+/** The last part of a link, to name a skill before its report arrives. */
+export function skillName(link: string): string {
+  const parsed = parseSkillLink(link);
+  if (!parsed.ok) return "Unknown skill";
+  return decodeURIComponent(parsed.link.split("/").pop() ?? "");
 }

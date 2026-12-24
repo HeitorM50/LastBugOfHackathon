@@ -10,8 +10,7 @@ export const VERDICTS: Record<Verdict, VerdictCopy> = {
   matches: {
     title: "Matches the promise",
     nextStep: "Check the list and decide",
-    detail:
-      "SkillGap only knows what it found in the files. Are you fine with each action below?",
+    detail: "SkillGap only knows what it found. Are you fine with each action?",
   },
   unexplained: {
     title: "Unexplained",
@@ -21,7 +20,7 @@ export const VERDICTS: Record<Verdict, VerdictCopy> = {
   contradicts: {
     title: "Contradicts the promise",
     nextStep: "Do not install",
-    detail: "Open the line below to see what the skill does.",
+    detail: "The line under the label is the reason.",
   },
   could_not_verify: {
     title: "Could not verify",
@@ -58,6 +57,18 @@ export function fitLabel(action: Action): string {
   return action.fits_promise ? "Fits the promise" : "Not judged yet";
 }
 
+/** The action behind the verdict, if there is one. */
+export function causeOf({
+  verdict,
+  actions,
+}: Pick<AnalyzeResponse, "verdict" | "actions">): Action | undefined {
+  const serious =
+    verdict === "contradicts"
+      ? actions.find((a) => SERIOUS.has(a.type))
+      : undefined;
+  return serious ?? actions.find((a) => a.fits_promise === false);
+}
+
 /** The contract has no reason for the verdict itself, so build one sentence. */
 export function explainVerdict({
   verdict,
@@ -65,7 +76,8 @@ export function explainVerdict({
   unchecked_files: unchecked,
 }: AnalyzeResponse): string {
   if (verdict === "could_not_verify") {
-    if (unchecked.length === 0) return "Part of this skill could not be checked.";
+    if (unchecked.length === 0)
+      return "Part of this skill could not be checked.";
     return unchecked.length === 1
       ? "1 file could not be checked, so SkillGap can't tell what it does."
       : `${unchecked.length} files could not be checked, so SkillGap can't tell what they do.`;
@@ -83,11 +95,7 @@ export function explainVerdict({
     return "SkillGap found no action that goes against the promise, but some were not judged.";
   }
 
-  const serious =
-    verdict === "contradicts"
-      ? actions.find((a) => SERIOUS.has(a.type))
-      : undefined;
-  const cause = serious ?? actions.find((a) => a.fits_promise === false);
+  const cause = causeOf({ verdict, actions });
   if (cause) {
     // A reason written for "it fits" would argue against the verdict.
     if (cause.fits_promise === false && cause.reason?.trim()) {

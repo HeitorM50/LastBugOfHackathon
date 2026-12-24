@@ -1,10 +1,7 @@
 // Mirrors backend/app/schemas.py. Change both together.
 
 export type Verdict =
-  | "matches"
-  | "unexplained"
-  | "contradicts"
-  | "could_not_verify";
+  "matches" | "unexplained" | "contradicts" | "could_not_verify";
 
 export type ActionType =
   | "network_access"

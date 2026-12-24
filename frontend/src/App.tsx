@@ -1,51 +1,55 @@
 import { useEffect, useRef } from "react";
-import { ExamplesScreen } from "./components/ExamplesScreen";
-import { InputScreen } from "./components/InputScreen";
+import { EXAMPLES_ID, HomeScreen } from "./components/HomeScreen";
 import { ReportScreen } from "./components/ReportScreen";
-import { Pieces } from "./components/Pieces";
 import { examplesHref, inputHref, parseRoute, useHash } from "./route";
+
+function goToExamples() {
+  const title = document.getElementById(EXAMPLES_ID);
+  title?.scrollIntoView({ block: "center" });
+  title?.focus({ preventScroll: true });
+}
 
 export function App() {
   const hash = useHash();
   const route = parseRoute(hash);
   const main = useRef<HTMLElement>(null);
-  const shownHash = useRef(hash);
+  const shownHash = useRef<string | null>(null);
 
-  // On navigation (not on first load), start the new screen from its top.
+  // On navigation, start the new screen from its top, or from the examples.
   useEffect(() => {
     if (shownHash.current === hash) return;
+    const firstLoad = shownHash.current === null;
     shownHash.current = hash;
-    window.scrollTo(0, 0);
-    main.current?.focus({ preventScroll: true });
+    if (hash === examplesHref) goToExamples();
+    else if (!firstLoad) {
+      window.scrollTo(0, 0);
+      main.current?.focus({ preventScroll: true });
+    }
   }, [hash]);
 
   return (
     <>
-      <header className="site-header wrap">
+      <header>
         <a className="brand" href={inputHref}>
-          <Pieces verdict="contradicts" />
           SkillGap
         </a>
-        <nav aria-label="Main">
-          <a
-            href={examplesHref}
-            aria-current={route.screen === "examples" ? "page" : undefined}
-          >
-            Examples
-          </a>
-        </nav>
+        <a
+          href={examplesHref}
+          onClick={() => {
+            // Same address, so the browser won't announce a navigation.
+            if (hash === examplesHref) goToExamples();
+          }}
+        >
+          Examples
+        </a>
       </header>
       <main ref={main} tabIndex={-1}>
-        {route.screen === "input" && <InputScreen />}
-        {route.screen === "examples" && <ExamplesScreen />}
-        {route.screen === "report" && (
+        {route.screen === "home" ? (
+          <HomeScreen />
+        ) : (
           <ReportScreen key={route.link} link={route.link} />
         )}
       </main>
-      <footer className="site-footer wrap">
-        SkillGap reads a skill's files. It never runs them, and it can miss
-        things.
-      </footer>
     </>
   );
 }
