@@ -1,0 +1,21 @@
+# The API on Render. The steps are in README.md, under "Deploy".
+services:
+  - type: web
+    name: skillgap-api
+    runtime: python
+    plan: free # 512 MB and 0.1 CPU; sleeps after 15 minutes without requests
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    # One worker: the limits of app/main.py are per process.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.10
+      # Render asks for these when the Blueprint is created. Never write them here.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: CORS_ORIGINS # the address of the site
+        sync: false

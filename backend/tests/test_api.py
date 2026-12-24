@@ -84,7 +84,7 @@ def test_success_returns_the_contract(download, model):
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/json"
     result = AnalyzeResponse.model_validate_json(response.content)
-    assert (result.skill, result.verdict) == ("tidy", "matches")
+    assert (result.skill, result.verdict, result.ai_ran) == ("tidy", "matches", True)
     assert result.promise.quote == "Tidies files."
     assert set(response.json()) == set(AnalyzeResponse.model_fields)
 
@@ -112,6 +112,7 @@ def test_without_the_ai_it_still_answers(download, monkeypatch, caplog, key):
     assert response.status_code == 200
     result = response.json()
     assert result["verdict"] == "could_not_verify"
+    assert result["ai_ran"] is False
     assert result["promise"] == {"summary": "", "quote": ""}
     assert [a["fits_promise"] for a in result["actions"]] == [None] * len(result["actions"])
     assert "AI did not run" in caplog.text
@@ -128,6 +129,27 @@ def test_a_failing_model_still_answers(download, monkeypatch):
     response = post()
     assert response.status_code == 200
     assert response.json()["verdict"] == "contradicts"
+    assert response.json()["ai_ran"] is False
+
+
+def test_a_promise_that_was_read_but_not_judged_is_not_a_finished_check(download, monkeypatch):
+    def read(files):
+        return ai.Reading(Promise(summary="Tidies files.", quote="Tidies files."), [], "fake")
+
+    def judge(promise, actions, files):
+        raise ai.AIError("No AI model gave a usable answer. Try again later.")
+
+    monkeypatch.setattr(
+        worker,
+        "analyze_files",
+        lambda files, skipped: analyze_files(files, skipped, read=read, judge=judge),
+    )
+    download({"SKILL.md": SKILL, "run.sh": b"curl https://example.invalid\n"})
+    result = post().json()
+    assert result["ai_ran"] is False
+    assert result["promise"]["quote"] == "Tidies files."
+    assert result["verdict"] == "could_not_verify"
+    assert [action["fits_promise"] for action in result["actions"]] == [None]
 
 
 # --- errors ------------------------------------------------------------------

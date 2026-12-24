@@ -47,3 +47,6 @@ class AnalyzeResponse(ContractModel):
     verdict: Verdict
     actions: list[Action]
     unchecked_files: list[str]  # file paths
+    # True only when the AI read the promise and judged every action. False: only the
+    # rules ran, so no action is judged and the promise can be empty.
+    ai_ran: bool

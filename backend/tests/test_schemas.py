@@ -21,6 +21,7 @@ EXAMPLE = {
         }
     ],
     "unchecked_files": [],
+    "ai_ran": True,
 }
 
 
@@ -90,6 +91,14 @@ def test_line_starts_at_one():
     data["actions"][0]["line"] = 0
 
     with pytest.raises(ValidationError, match="line"):
+        AnalyzeResponse.model_validate(data)
+
+
+def test_ai_ran_is_required():
+    data = example()
+    del data["ai_ran"]
+
+    with pytest.raises(ValidationError, match="ai_ran"):
         AnalyzeResponse.model_validate(data)
 
 

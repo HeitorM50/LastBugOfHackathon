@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { READING, SHAPES, UNREAD } from "../cut/shapes";
-import { findExample } from "../examples";
 import { FAILURES } from "../failures";
 import {
   ACTION_LABELS,
+  adviceFor,
   explainVerdict,
   fitLabel,
+  PARTIAL,
   revealHidden,
   sentence,
   VERDICTS,
@@ -18,7 +19,6 @@ import type { View } from "./view";
 
 type Of<K extends Scene["kind"]> = Extract<Scene, { kind: K }>;
 
-const LONG_WAIT_MS = 4000;
 const FILES_IN_CUT = 3; // the full list is under the word
 const LONG_PROMISE = 220;
 
@@ -42,14 +42,14 @@ const OnlyReads = () => (
 
 // Waiting ---------------------------------------------------------------
 
-export function waitingView(scene: Of<"waiting">): View {
+export function waitingView(scene: Of<"waiting">, reading: boolean): View {
   return {
     tone: "home",
     shape: READING,
     lead: <Title scene={scene} />,
     label: "Reading the skill",
     contentKey: "waiting",
-    content: <WaitingText />,
+    content: <WaitingText key={String(reading)} reading={reading} />,
     rest: (
       <div className="rest">
         <OnlyReads />
@@ -61,17 +61,50 @@ export function waitingView(scene: Of<"waiting">): View {
   };
 }
 
-function WaitingText() {
-  const [long, setLong] = useState(false);
+const START =
+  "Checking this skill. It can take from a few seconds to a few minutes.";
+
+/**
+ * What to say after so many seconds. The API gives no progress, so this only
+ * says what is true: how long it has been, and when it will end.
+ */
+const WAKING = [
+  [
+    5,
+    "Waiting for our server. If nobody used it for a while, it takes about a minute to start.",
+  ],
+  [70, "Our server is taking longer than usual to start. Still trying."],
+] as const;
+const READING_FOR = [
+  [15, "Still checking. Bigger skills take longer."],
+  [
+    60,
+    "Still checking, after more than a minute. If it reaches five minutes, we stop and tell you.",
+  ],
+  [
+    180,
+    "Still checking, after more than three minutes. If it reaches five, we stop and tell you.",
+  ],
+] as const;
+
+export function waitingText(reading: boolean, seconds: number): string {
+  const steps = reading ? READING_FOR : WAKING;
+  return steps.findLast(([from]) => seconds >= from)?.[1] ?? START;
+}
+
+function WaitingText({ reading }: { reading: boolean }) {
+  const [seconds, setSeconds] = useState(0);
   useEffect(() => {
-    const timer = setTimeout(() => setLong(true), LONG_WAIT_MS);
-    return () => clearTimeout(timer);
+    const start = Date.now();
+    const timer = setInterval(
+      () => setSeconds(Math.floor((Date.now() - start) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
   }, []);
   return (
     <p className="big" role="status">
-      {long
-        ? "Still reading. Bigger skills take longer."
-        : "Reading the skill's files. This can take several seconds."}
+      {waitingText(reading, seconds)}
     </p>
   );
 }
@@ -91,7 +124,7 @@ export function failedView(scene: Of<"failed">, retry: () => void): View {
         <p className="big">
           <strong aria-hidden="true">{title}</strong>
         </p>
-        <p>{scene.message ?? message}</p>
+        <p>{revealHidden(scene.message || message)}</p>
       </>
     ),
     rest: (
@@ -122,10 +155,13 @@ export function failedView(scene: Of<"failed">, retry: () => void): View {
 const sizeOf = (text: string, medium: number, small: number) =>
   text.length <= medium ? "size-l" : text.length <= small ? "size-m" : "size-s";
 
-export function reportView({ link, report, pick }: Of<"done">): View {
+export function reportView(scene: Of<"done">): View {
+  const { link, report, pick } = scene;
   const quote = revealHidden(report.promise.quote.trim());
   const summary = revealHidden(report.promise.summary.trim());
-  const promise = quote ? `“${quote}”` : summary || "No promise was found";
+  const promise = quote
+    ? `“${quote}”`
+    : summary || (report.ai_ran ? "No promise was found" : PARTIAL.noPromise);
   const action = pick === "files" ? undefined : report.actions[pick];
   return {
     tone: report.verdict,
@@ -133,12 +169,27 @@ export function reportView({ link, report, pick }: Of<"done">): View {
     lead: (
       <>
         <div>
-          <Title scene={{ kind: "done", link, report, pick }} />
-          {findExample(link) && (
+          <Title scene={scene} />
+          {scene.example && (
             <p className="note">Made-up example: skill and code</p>
           )}
+          {!report.ai_ran && (
+            <p className="note">
+              <strong>{PARTIAL.notice}</strong>
+            </p>
+          )}
         </div>
-        <PromiseText text={promise} quoted={quote !== ""} summary={summary} />
+        <PromiseText
+          text={promise}
+          label={
+            quote
+              ? "The skill says"
+              : summary
+                ? "Its description"
+                : "Its promise"
+          }
+          summary={quote && summary}
+        />
       </>
     ),
     label: "What its files do",
@@ -150,14 +201,14 @@ export function reportView({ link, report, pick }: Of<"done">): View {
         <Line action={action} />
       ) : (
         <p className="big">
-          {report.verdict === "could_not_verify"
+          {report.ai_ran && report.verdict === "could_not_verify"
             ? "Part of this skill could not be checked"
             : "No actions were found in the files SkillGap checked"}
         </p>
       ),
     above: (
       <>
-        <p>It says</p>
+        <p>{quote || summary ? "It says" : "Its promise"}</p>
         <strong className={sizeOf(promise, 60, 140)}>{promise}</strong>
       </>
     ),
@@ -172,20 +223,20 @@ export function reportView({ link, report, pick }: Of<"done">): View {
 
 function PromiseText({
   text,
-  quoted,
+  label,
   summary,
 }: {
   text: string;
-  quoted: boolean;
-  summary: string;
+  label: string;
+  summary: string; // when the text is a quote
 }) {
   return (
     <div className="promise">
-      <p>{quoted ? "The skill says" : "Its description"}</p>
+      <p>{label}</p>
       <Foldable text={text}>
         <blockquote className={sizeOf(text, 48, 110)}>{text}</blockquote>
       </Foldable>
-      {quoted && summary && (
+      {summary && (
         <Foldable text={summary}>
           <p className="summary">{sentence(summary)}</p>
         </Foldable>
@@ -300,6 +351,7 @@ export function ReportRest({
   onPick: (pick: Choice) => void;
 }) {
   const verdict = VERDICTS[report.verdict];
+  const advice = adviceFor(report);
   return (
     <>
       <section className="decision" aria-label="Verdict and next step">
@@ -311,8 +363,8 @@ export function ReportRest({
           <p className="why">{revealHidden(explainVerdict(report))}</p>
         </div>
         <div className="next-step">
-          <strong>{verdict.nextStep}</strong>
-          <p>{verdict.detail}</p>
+          <strong>{advice.nextStep}</strong>
+          <p>{advice.detail}</p>
         </div>
       </section>
       <Findings

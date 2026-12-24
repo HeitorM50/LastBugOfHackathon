@@ -93,6 +93,7 @@ def analyze_link(link: str) -> Outcome:
             verdict=result.verdict,
             actions=result.actions,
             unchecked_files=result.unchecked_files,
+            ai_ran=result.ai_ran,
         )
         body = response.model_dump_json().encode()
     except FetchError as error:

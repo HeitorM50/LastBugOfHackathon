@@ -1,8 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { analyze, AnalyzeError } from "./analyze";
 import { homeView } from "./components/Home";
-import { ReportRest, reportView } from "./components/Report";
+import {
+  failedView,
+  ReportRest,
+  reportView,
+  waitingText,
+} from "./components/Report";
 import {
   advance,
   depthOf,
@@ -15,19 +19,22 @@ import {
   type Opening,
 } from "./cut/motion";
 import { SHAPES } from "./cut/shapes";
+import { parseReport } from "./contract";
 import { createDemo, markSeen, START_MS, STAY_MS, wasSeen } from "./demo";
-import { EXAMPLES } from "./examples";
+import { EXAMPLES, findExample } from "./examples";
 import { FAILURES } from "./failures";
 import { parseSkillLink, skillName } from "./link";
 import {
   causeOf,
   explainVerdict,
   firstPick,
+  adviceFor,
   fitLabel,
+  PARTIAL,
   revealHidden,
   VERDICTS,
 } from "./report";
-import { parseRoute, reportHref } from "./route";
+import { exampleHref, parseRoute, reportHref } from "./route";
 import type { Action, AnalyzeResponse, Verdict } from "./types";
 
 const action = (over: Partial<Action> = {}): Action => ({
@@ -46,13 +53,15 @@ const response = (over: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
   verdict: "matches",
   actions: [],
   unchecked_files: [],
+  ai_ran: true,
   ...over,
 });
 
-const html = (report: AnalyzeResponse) => {
+const html = (report: AnalyzeResponse, example = false) => {
   const scene = {
     kind: "done",
     link: "https://github.com/owner/repo",
+    example,
     report,
     pick: firstPick(report),
   } as const;
@@ -120,11 +129,10 @@ describe("skillName", () => {
   });
 });
 
-describe("analyze", () => {
-  it("returns the four examples, one per verdict", async () => {
-    const reports = await Promise.all(EXAMPLES.map((e) => analyze(e.link)));
-    expect(new Set(reports.map((r) => r.verdict)).size).toBe(4);
-    expect(reports[0]).toMatchObject({
+describe("the made-up examples", () => {
+  it("are four, one per verdict", () => {
+    expect(new Set(EXAMPLES.map((r) => r.verdict)).size).toBe(4);
+    expect(EXAMPLES[0]).toMatchObject({
       skill: "markdown-kit",
       verdict: "contradicts",
       actions: [
@@ -133,21 +141,68 @@ describe("analyze", () => {
     });
   });
 
-  it("never returns a report for a link without a mock", async () => {
-    await expect(analyze("https://github.com/owner/repo")).rejects.toEqual(
-      new AnalyzeError("not_connected"),
-    );
+  it("follow the contract", () => {
+    for (const report of EXAMPLES) expect(parseReport(report)).toEqual(report);
   });
 
-  it("keeps example links valid and reachable through the address bar", () => {
-    for (const { link } of EXAMPLES) {
-      expect(parseSkillLink(link)).toEqual({ ok: true, link });
+  it("have their own addresses, which no link can reach", () => {
+    for (const report of EXAMPLES) {
+      const route = parseRoute(exampleHref(report.skill));
+      expect(route).toEqual({ screen: "example", skill: report.skill });
+      expect(findExample(report.skill)).toBe(report);
+      const link = `https://github.com/HeitorM50/LastBugOfHackathon/tree/main/eval/skills/${report.skill}`;
       expect(parseRoute(reportHref(link))).toEqual({ screen: "report", link });
     }
+  });
+
+  it("are the only reports marked as made up", () => {
+    expect(html(EXAMPLES[0]!, true)).toContain("Made-up example");
+    expect(html(EXAMPLES[0]!)).not.toContain("Made-up");
+  });
+
+  it("does not break on a wrong address", () => {
     expect(parseRoute("#/report/%E0%A4%A")).toEqual({
       screen: "home",
       examples: false,
     });
+    expect(findExample("nothing")).toBeUndefined();
+  });
+});
+
+describe("waitingText", () => {
+  it("only says more time has passed when it has", () => {
+    expect(waitingText(true, 0)).toBe(waitingText(false, 0));
+    expect(waitingText(false, 5)).toContain("a minute to start");
+    expect(waitingText(true, 14)).toBe(waitingText(true, 0));
+    expect(waitingText(true, 59)).not.toContain("minute");
+    expect(waitingText(true, 60)).toContain("more than a minute");
+    expect(waitingText(true, 284)).toContain("more than three minutes");
+  });
+});
+
+describe("failedView", () => {
+  const page = (message?: string) => {
+    const view = failedView(
+      {
+        kind: "failed",
+        link: "https://github.com/o/r",
+        failure: "not_found",
+        message,
+      },
+      () => {},
+    );
+    return renderToStaticMarkup(<>{view.content}</>);
+  };
+
+  it("shows the message of the server, as text", () => {
+    expect(page("No <b>folder</b>\u202e.")).toContain(
+      "No &lt;b&gt;folder&lt;/b&gt;[U+202E].",
+    );
+  });
+
+  it("has its own words when there is no message", () => {
+    expect(page("")).toContain(FAILURES.not_found.message.slice(0, 20));
+    expect(page()).toContain(FAILURES.not_found.message.slice(0, 20));
   });
 });
 
@@ -180,7 +235,7 @@ describe("explainVerdict", () => {
       response({ verdict: "unexplained", actions: [action()] }),
     );
     expect(text).toContain("not judged");
-    expect(fitLabel(action())).toBe("Not judged yet");
+    expect(fitLabel(action())).toBe("Not compared with the promise");
   });
 
   it("never claims every action fits when one was not judged", () => {
@@ -216,6 +271,56 @@ describe("report", () => {
     },
   );
 
+  it("says that a check without the AI is partial, and nothing else", () => {
+    const page = html(
+      response({
+        verdict: "could_not_verify",
+        promise: { summary: "", quote: "" },
+        actions: [action()],
+        ai_ran: false,
+      }),
+    );
+    expect(page).toContain(PARTIAL.notice);
+    expect(page).toContain(PARTIAL.noPromise);
+    expect(page).toContain("Try again later");
+    expect(page).toContain("Not compared with the promise");
+    expect(page).not.toContain("No promise was found");
+    expect(page).not.toContain("Part of this skill");
+    expect(page).not.toContain("Treat as a risk");
+    expect(page).not.toContain("not fit");
+  });
+
+  it("keeps the promise that was read, when only the judging failed", () => {
+    const page = html(response({ verdict: "could_not_verify", ai_ran: false }));
+    expect(page).toContain("Do things");
+    expect(page).toContain(PARTIAL.notice);
+    expect(page).not.toContain(PARTIAL.noPromise);
+  });
+
+  it("still counts the unread files of a partial check", () => {
+    const partial = { verdict: "could_not_verify", ai_ran: false } as const;
+    expect(
+      explainVerdict(response({ ...partial, unchecked_files: ["a", "b"] })),
+    ).toContain("2 files could not be checked.");
+  });
+
+  it("does not soften a serious action found without the AI", () => {
+    const report = response({
+      verdict: "contradicts",
+      actions: [action(), action({ type: "download_and_execute" })],
+      ai_ran: false,
+    });
+    expect(adviceFor(report).nextStep).toBe("Do not install");
+    expect(firstPick(report)).toBe(1);
+    expect(html(report)).toContain(PARTIAL.notice);
+  });
+
+  it("says nothing about the AI when it ran", () => {
+    for (const report of EXAMPLES) {
+      expect(html(report)).not.toContain("Partial check");
+    }
+  });
+
   it("lists every unchecked file when there are too many for the cut", () => {
     const files = Array.from({ length: 12 }, (_, i) => `bin/file-${i}`);
     const page = html(
@@ -227,7 +332,8 @@ describe("report", () => {
 
   it("never says safe or secure", () => {
     const words = [
-      ...EXAMPLES.map(({ report }) => html(report) + explainVerdict(report)),
+      ...EXAMPLES.map((report) => html(report) + explainVerdict(report)),
+      JSON.stringify(PARTIAL),
       JSON.stringify(VERDICTS),
       JSON.stringify(FAILURES),
     ];
