@@ -20,7 +20,7 @@ from app.patterns import Findings, read_source
 from app.schemas import Action, ActionType
 
 # The judge takes 100 actions in one request, and the scripts need room there too.
-MAX_DOCUMENT_ACTIONS = 60
+MAX_DOCUMENT_ACTIONS = 50
 # Characters of shell blocks read in one skill. The server has little CPU.
 MAX_SHELL_CHARS = 200_000
 
