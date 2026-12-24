@@ -29,7 +29,7 @@ function OriginReason({ repository, found }: Doubt) {
   return (
     <p>
       {found === "not_found"
-        ? `This commit is not in the main branch of ${repository}, and it is not the latest one of another branch or a tag. It can be an older commit of another branch, or come from a fork or a pull request.`
+        ? `SkillGap did not find this commit in the main branch of ${repository}, or as the latest one of another branch or a tag. It can be an older commit of another branch, or come from a fork or a pull request.`
         : `SkillGap could not check if this commit is in ${repository}. It can also come from a fork or a pull request.`}{" "}
       GitHub shows those at the same address, even if the owners never accepted
       them.

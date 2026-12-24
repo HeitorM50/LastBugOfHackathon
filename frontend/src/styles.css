@@ -704,6 +704,7 @@ pre.size-s {
 .version p {
   max-width: 36em;
   margin-top: 8px;
+  overflow-wrap: anywhere;
 }
 .version .link {
   max-width: none;

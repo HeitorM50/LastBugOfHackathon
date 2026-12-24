@@ -237,7 +237,7 @@ describe("the origin of the commit", () => {
   it("does not say that a commit was not found if nobody looked", () => {
     const text = page("unknown", COMMIT);
     expect(text).toContain(UNKNOWN);
-    expect(text).not.toMatch(/may not be from|not in the main branch/);
+    expect(text).not.toMatch(/may not be from|did not find/);
   });
 
   it.each([COMMIT, "0123456", "0123ABC", "v1-0-g0123456", "refs/pull/1/head"])(
