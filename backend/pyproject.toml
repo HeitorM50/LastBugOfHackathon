@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skillgap"
+version = "0.1.0"
+description = "Compares what an agent skill promises with what its files do."
+requires-python = ">=3.12"
+dependencies = ["httpx>=0.28,<1", "pydantic>=2,<3"]
+
+[project.scripts]
+skillgap = "app.cli:main"
+
+[tool.setuptools]
+packages = ["app"]

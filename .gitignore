@@ -10,3 +10,5 @@ __pycache__/
 /frontend/dist/
 # saved AI answers of eval/run.py
 /eval/.cache/
+build/
+*.egg-info/
