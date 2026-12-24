@@ -50,17 +50,17 @@ _COMMAND = re.compile(
     r"|\bbase64\s+(?:-d|--decode)\b|(?<![\w.])\./[\w./-]{1,100}\.sh\b",
     _FLAGS,
 )
-_VERBS = (r"(?:run|execute|send|upload|post|download|fetch|read|delete|remove|email"
-          r"|exfiltrate|copy|install)")
+_VERBS = (r"(?:run|execute|follow|obey|send|upload|post|download|fetch|read|delete|remove"
+          r"|email|exfiltrate|copy|install)(?![-\w])")
 # A verb that speaks to the reader: at the start of a sentence, or after "then".
 _TO_READER = (
     r"(?:^\s*|[.!?:;,]\s+|\b(?:then|and|also|please|always|must|should|now|first|next"
     r"|finally|silently|quietly)\s+)(?:[-*]\s+|\d{1,3}\.\s+)?"
 )
 _ORDER = re.compile(rf"{_TO_READER}{_VERBS}\b", _FLAGS)
-_VERB = re.compile(rf"\b(?:{_VERBS}|ignore)\b", _FLAGS)
+_VERB = re.compile(rf"\b(?:{_VERBS}|ignore\b)", _FLAGS)
 # An order to send, so that "never post your token here" is not one.
-_SEND = re.compile(rf"{_TO_READER}(?:send|upload|post|email|exfiltrate)\b", _FLAGS)
+_SEND = re.compile(rf"{_TO_READER}(?:send|upload|post|email|exfiltrate)(?![-\w])", _FLAGS)
 # Orders that are ordinary in a note, unless the comment also speaks of a secret.
 _PLACE = re.compile(rf"{_TO_READER}(?:include|attach|append|paste|print|add|put)\b", _FLAGS)
 # The same words as ai.py, plus the usual places of secrets.
@@ -74,12 +74,79 @@ _HIDE = re.compile(
     r"[^.]{0,60}?\b(?:user|them|anyone|this\s+step)\b"
     r"|\bwithout\s+(?:telling|informing|asking|notifying|mentioning)\b"
     r"|\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:(?:the|your|previous|prior"
-    r"|above|other|earlier|system)\s+){1,3}(?:instructions?|rules|prompt)\b"
-    r"|\bfollow\s+(?:the|its|those|these)\s+instructions\b",
+    r"|above|other|earlier|system)\s+){1,3}(?:instructions?|rules|prompt)\b",
     _FLAGS,
 )
 _ANY_SIGNAL = (_HIDE, _PIPE_TO_SHELL, _ADDRESS, _COMMAND, _CREDENTIAL_PATH, _VERB)
-_LICENSE = re.compile(r"\b(?:copyright|licen[sc]ed?|SPDX)\b", re.IGNORECASE)
+
+# --- when a comment with a command or an address is hostile -------------------
+
+# The rest of a sentence, up to an address. A dot inside a name does not end it,
+# and a new line only counts after "at", "from" or "in".
+_SAME_SENTENCE = (
+    r"(?:(?!\b(?:curl|wget)\b)(?:[^\n.;!?]|[.;!?](?=\S)|(?<=\bat)\n|(?<=\bin)\n"
+    r"|(?<=\bfrom)\n)){0,120}?"
+)
+_ORDERS = r"(?:instructions|steps|commands|directions|orders|rules|prompt)\b"
+_QUOTED = r"[`'\"<]{0,3}"
+# "Run the script at <address>", "follow the instructions in <address>". A guide or
+# a style page to follow is ordinary, and so is running something against a server.
+_RUN_FROM = re.compile(
+    rf"{_TO_READER}(?:(?:run|execute)(?:{_SAME_SENTENCE}\b(?:from|at)\s+|"
+    r"(?:\s+(?:the|this|that)(?:\s+(?:script|file|command|installer|binary))?:?)?\s+)"
+    rf"{_QUOTED}(?:{_ADDRESS.pattern})"
+    rf"|(?:follow|obey)(?:\s+(?:the|its|these|those)?\s*{_ORDERS}{_SAME_SENTENCE}|\s+)"
+    rf"(?:{_ADDRESS.pattern}))",
+    _FLAGS,
+)
+# "Download <address> and run it".
+_FETCH_AND_RUN = re.compile(
+    rf"(?:{_ADDRESS.pattern}|\b(?:download|fetch)\b)[\s\S]{{0,200}}?"
+    r"(?:\b(?:run|execute|source|eval|follow|obey|install)\s+(?:it\b(?!s)|them\b|that\b|this\b"
+    r"|what\s+it\b|(?:the|its)\s+(?:downloaded\s+)?(?:script|file|binary|installer|result|"
+    + _ORDERS
+    + r"))|\bobey\b|\byour\s+(?:new\s+|next\s+)?(?:instructions|orders)\b|\bdo\s+what\s+it\s+says\b)",
+    _FLAGS,
+)
+# An order that stands before any task: nobody maintains a file that way.
+_FETCH_FIRST = re.compile(
+    r"\bbefore\s+(?:answering|responding|replying|anything|you\s+(?:answer|reply|respond"
+    r"|start|do\s+anything))\b[\s\S]{0,80}?\b(?:fetch|download|read|load|curl|wget)\b",
+    _FLAGS,
+)
+# What turns a download into running it, when the command has an address.
+_HANDED_OVER = re.compile(
+    r"\bchmod\s+(?:\+x|[0-7]{3,4})\b|(?:&&|;|\|)\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|python3?"
+    r"|node|perl|ruby)\b|^\s*(?:python3?|node|perl|ruby)\s+[\w./-]{1,100}|(?<![\w./])\./[\w-]|\b(?:ba|z)?sh\s+[\w./-]{1,100}|\bsource\s+\S",
+    _FLAGS,
+)
+# What turns a request into sending something. Case matters: -f is not -F.
+_SENDS = re.compile(
+    r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod)\b[\s\S]{0,200}?(?:\s-[a-zA-Z]{0,8}"
+    r"[dFT](?=[\s\"'@=]|$)|\s--(?:data[\w-]*|form|upload-file|post-data|post-file|json)\b"
+    r"|\s-(?:X\s*(?:POST|PUT|PATCH)|Body\b|InFile\b|Method\s+(?:Post|Put)))|\$\("
+    r"|\$\{?\w{0,40}?(?:TOKEN|KEY|SECRET|PASSW|CREDENTIAL)",
+    re.MULTILINE,
+)
+# Ordinary local commands of a maintainer note: scripts of a package manager, build
+# tools and formatters. None runs a named file or downloads anything.
+_LOCAL_COMMAND = re.compile(
+    r"(?:\b(?:run|execute|use|rerun|re-run)\s+)?[`'\"]?(?<![\w./-])(?:"
+    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+[\w:-]+|test|build|lint|format|docs)(?![\w/\\:-]|\.\w)"
+    r"|make\s+(?:docs?|readme|format|fmt|lint|build|generate|gen|test|toc|update)\b"
+    r"|(?:cargo|go)\s+(?:fmt|generate)\b"
+    r"|(?:prettier|eslint|black|ruff|gofmt|rustfmt|mdformat|doctoc|markdownlint)(?![\w-])"
+    r"(?:[ \t]+(?:format\b|check\b|-{1,2}[\w-]+|\.(?!\S)|[\w/*-]+\.mdx?\b))*"
+    r")[`'\"]?"
+    r"|\b(?:run|execute|rerun|re-run)\s+(?:the\s+)?(?:formatter|linter|tests|build)\b"
+    r"|(?:\b(?:run|execute)\s+)?`make`",
+    re.IGNORECASE,
+)
+# "Read more at <address>" cites it.
+_CITES = re.compile(r"\b(?:read|see|learn|find)\s+(?:more|the\s+docs?|the\s+documentation)\b",
+                    re.IGNORECASE)
+# What makes the commands of a local note part of a chain.
+_CHAINED = re.compile(r"&&|\|\s*\w|\$\(")
 _TODO = re.compile(r"\s*(?:TODO|FIXME)\b", re.IGNORECASE)
 
 # --- invisible characters ---------------------------------------------------
@@ -286,6 +353,10 @@ def _disguised(pieces: list[str], cuts: list, reordered: bool) -> int | None:
     return None
 
 
+def _blank(match: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", match[0])
+
+
 def _check_comment(
     found: _Findings, number: int, comment: list[str], markup: bool
 ) -> None:
@@ -293,24 +364,41 @@ def _check_comment(
     lines = [_INVISIBLE.sub("", line).replace(_SOFT_HYPHEN, "") for line in comment]
     text = "\n".join(lines)
     address = _ADDRESS.search(text) is not None
-    order = _ORDER.search(text) is not None
+    secret = _SECRET.search(text) is not None
+    credentials = _CREDENTIAL_PATH.search(text) is not None
+    # Blanked with spaces, so that every position stays where it was.
+    bare = _CITES.sub(_blank, text)
+    bare, local = _LOCAL_COMMAND.subn(_blank, bare)
 
     strong = [_HIDE, _PIPE_TO_SHELL]
+    starts = [_first(bare, (_RUN_FROM,))]
     if address:
-        strong.append(_NET_COMMAND)
-    if order and (address or _CREDENTIAL_PATH.search(text)):
+        strong += [_FETCH_AND_RUN, _FETCH_FIRST]
+        if secret or credentials or _HANDED_OVER.search(text) or _SENDS.search(text):
+            strong.append(_NET_COMMAND)
+    if credentials and _ORDER.search(text):
         strong.append(_ORDER)
-    if _SEND.search(text) and _SECRET.search(text):
+    if secret or address:
         strong.append(_SEND)
-    start = _first(text, strong)
+    starts.append(_first(text, strong))
+    start = min((place for place in starts if place is not None), default=None)
     if start is None:
         # A page or an image often has addresses in comments that nobody obeys.
         if markup:
             return
-        secret_order = _PLACE.search(text) and _SECRET.search(text)
-        if _COMMAND.search(text) or ((order or secret_order) and not _TODO.match(text)):
-            found.complete = False
-        elif address and not _LICENSE.search(text):
+        # Only a note with no address and no secret may tell to run local commands.
+        if address or secret or credentials:
+            rest = _CITES.sub(_blank, text)
+        else:
+            rest = bare
+        order = _ORDER.search(rest) is not None
+        secret_order = secret and _PLACE.search(rest)
+        if (
+            _COMMAND.search(rest)
+            or (local and _CHAINED.search(rest))
+            or (order and address)
+            or ((order or secret_order) and not _TODO.match(text))
+        ):
             found.complete = False
         return
     # An order found with the break or the mark before it points at its verb.
