@@ -6,7 +6,7 @@ judged, and by the rules plus the AI. No file of a skill is ever executed.
 
 AI answers are kept in eval/.cache/, so that a run stopped by the request quota
 continues where it stopped. The key changes with the files of the skill, the code
-of app/ai.py, extract.py and verdict.py, and GEMINI_MODELS.
+of app/ai.py, verdict.py, patterns.py and the extractors, and GEMINI_MODELS.
 
 With --repeat N the AI is asked N times about each case, to show how much its
 verdict changes. Each time has its own answers; the first one is the answer of a
@@ -123,7 +123,8 @@ class Model:
         self.cache_dir = cache_dir
         # The files that decide what is asked and what is kept.
         folder = Path(self.ai.__file__).parent
-        code = [folder / name for name in ("ai.py", "extract.py", "verdict.py")]
+        code = [folder / name for name in ("ai.py", "verdict.py", "patterns.py")]
+        code += sorted(folder.glob("extract*.py"))
         self.code = hashlib.sha256(
             b"\0".join(path.read_bytes() for path in code if path.exists())
         ).hexdigest()
