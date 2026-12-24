@@ -329,7 +329,7 @@ def test_line_numbers(newline):
 
 def test_call_split_over_lines_points_at_the_function_name():
     (action,) = analyze("import os\nx = [\n  os.system(\n    'ls'\n  )\n]").actions
-    assert (action.line, action.evidence) == (3, "os.system(")
+    assert (action.line, action.evidence) == (3, "os.system('ls')")
 
 
 def test_output_is_deterministic_and_sorted():

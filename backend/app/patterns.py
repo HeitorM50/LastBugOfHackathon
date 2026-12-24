@@ -31,6 +31,95 @@ def _excerpt(line: str, column: int) -> str:
     return line[start : start + MAX_EVIDENCE].strip() or stripped[:MAX_EVIDENCE]
 
 
+_CONTINUATION_LINES = 20  # how far the arguments of a call are looked for
+# Literal secrets, masked in the lines that are added to an excerpt.
+_SECRET_TOKEN = re.compile(
+    r"\b(?:sk-[\w-]{8,}|gh[pousr]_\w{8,}|github_pat_\w{8,}|glpat-[\w-]{8,}|xox[abprs]-[\w-]{8,}"
+    r"|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|eyJ[\w-]{8,}\.[\w.-]+|hf_\w{16,}|npm_\w{16,})"
+    # any long run of mixed letters and digits
+    r"|(?<![\w+=])(?=[A-Za-z_+=]{0,200}\d)(?=[\d_+=]{0,200}[A-Za-z])[\w+=]{20,}"
+)
+_SECRET_LITERAL = re.compile(
+    # "password": "x", token="x", "--password", "x", getenv("API_KEY", "x")
+    r"""((?:pass(?:word|wd)?|token|secret|api[_-]?key|[_-]key|authorization|auth|credential
+          |cookie)[\w-]{0,40}["']?\]?\s{0,3}(?:[:=,]|\|\||\?\?|\bor\b)[\s(\[{]{0,4}[rbfu]{0,2}["'`](?:(?:Bearer|Basic|token)\ {1,3})?
+        |\b(?:Bearer|Basic|token)\ {1,3}
+        |(?<![\w-])(?:-u|--user)["']?[\s,]{1,4}["']?[^\s"':]{0,80}:
+        |://[^/\s"'@:]{0,80}:)
+        (?![$*{%<])([^\s"'`@,)]{3,})""",
+    re.IGNORECASE | re.VERBOSE,
+)
+# A comment after an opening bracket or comma would take the room of the arguments.
+_TRAILING_COMMENT = re.compile(r"""([(\[{,])\s*(?:#|//)[^'"`]*$""")
+
+
+def _mask(text: str) -> str:
+    text = _SECRET_LITERAL.sub(r"\1***", text)
+    return _SECRET_TOKEN.sub("***", text)
+
+
+def _call_excerpt(line: str, column: int, following: list[str]) -> str:
+    """The excerpt of a call that goes on: with the start of the next lines."""
+    text = line.rstrip()
+    added = False
+    for more in following[:_CONTINUATION_LINES]:
+        if len(text) - column >= MAX_EVIDENCE:
+            break
+        piece = more.strip()[: 4 * MAX_EVIDENCE]
+        if not piece or piece.startswith(("#", "//", "/*")):
+            continue
+        piece = _TRAILING_COMMENT.sub(r"\1", piece).removesuffix("\\").rstrip()
+        text = _TRAILING_COMMENT.sub(r"\1", text).removesuffix("\\").rstrip()
+        tight = text.endswith(("(", "[", "{")) or piece.startswith((")", "]", "}"))
+        text += ("" if tight else " ") + piece
+        added = True
+    if not added:
+        return _excerpt(line, column)
+    text = text[:column] + _mask(text[column:])
+    if len(text.strip()) > MAX_EVIDENCE:  # start at the call, not in the middle of a word
+        return text[column : column + MAX_EVIDENCE].strip()
+    return text.strip()
+
+
+def _continuation(lines: list[str], index: int, column: int, shell: bool) -> list[str]:
+    """The lines after lines[index] that belong to what starts at `column`."""
+    first = lines[index]
+    if len(first) > 1_000 or len(first.rstrip()) - column >= MAX_EVIDENCE:
+        return []
+    quotes = "\"'" if shell else "\"'`"
+    openers, closers = ("(", ")") if shell else ("([{", ")]}")
+    depth, quote, size = 0, "", 0
+    for number in range(index, min(len(lines), index + _CONTINUATION_LINES)):
+        line = lines[number][:1_000]
+        position, joined = 0, False
+        while position < len(line):
+            char = line[position]
+            if char == "\\":
+                joined = position == len(line) - 1
+                position += 2
+                continue
+            if quote:
+                quote = "" if char == quote else quote
+            elif char in quotes:
+                quote = char
+            elif (char == "#" and (not position or line[position - 1].isspace()) if shell
+                  else line.startswith("//", position)):
+                break
+            elif number > index or position >= column:
+                if char in openers:
+                    depth += 1
+                elif char in closers and depth:
+                    depth -= 1
+            position += 1
+        if not shell and quote != "`":
+            quote = ""  # other strings end with their line
+        if number > index and not line.lstrip().startswith(("#", "//", "/*")):
+            size += len(line.strip())
+        if not (depth or quote or joined) or size >= MAX_EVIDENCE:
+            return lines[index + 1 : number + 1]
+    return lines[index + 1 : index + _CONTINUATION_LINES]
+
+
 _CREDENTIAL_PATH = re.compile(
     r"""(?:^|[/\\~\s'"=@])
     (?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.git-credentials|\.npmrc|\.pypirc
@@ -74,8 +163,9 @@ _NETWORK_COMMAND = re.compile(
 class Findings:
     """The actions of one JS or shell file: one per type and line."""
 
-    def __init__(self, path: str, lines: list[str]):
+    def __init__(self, path: str, lines: list[str], language: str | None = None):
         self.path = path
+        self.language = language  # "shell" or "javascript": calls can span lines
         self.lines = lines
         self.actions: list[Action] = []
         self.complete = True
@@ -92,7 +182,10 @@ class Findings:
         if self._count[kind] > MAX_ACTIONS_PER_TYPE:
             self.complete = False
             return
-        evidence = _excerpt(self.lines[line - 1], column)
+        following = []
+        if self.language:
+            following = _continuation(self.lines, line - 1, column, self.language == "shell")
+        evidence = _call_excerpt(self.lines[line - 1], column, following)
         self.actions.append(
             Action(type=kind, file=self.path, line=line, evidence=evidence)
         )

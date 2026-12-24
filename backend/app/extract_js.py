@@ -18,6 +18,7 @@ from app.patterns import (
     _NET,
     _SECRET_NAME,
     _SECRET_STORE,
+    MAX_ACTIONS_PER_TYPE,
     Findings,
     read_source,
 )
@@ -56,6 +57,17 @@ _OPENERS = {"(": ")", "[": "]", "{": "}"}
 _CONTINUES = set(". ?. = + - * / % & | ^ ! < > ? : && || ?? == === != !== <= >= += -= => ( [ { ,"
                  .split()) - {"!"}
 _CONTINUED = set(". ?. = + - * / % & | ^ < > ? : && || ?? == === != !== <= >= += -= =>".split())
+
+
+class _Passed(NamedTuple):
+    """A tag: the whole environment kept under a key called "env".
+
+    That is how it is given to a child process, so it counts as read only when
+    the object holding it is sent or turned into text.
+    """
+
+    line: int
+    column: int
 
 
 class _Token(NamedTuple):
@@ -267,6 +279,10 @@ _WRITERS = {"writeFile", "writeFileSync", "appendFile", "appendFileSync", "write
 _SENSITIVE = {"child_process", "globalThis", "window", "self", "global", "process", "Deno",
               "Bun", "vm", "http", "https"}
 _ENVIRONMENTS = ("process.env", "Bun.env", "import.meta.env", "Deno.env")
+# Calls that turn an object into text or values: an environment kept under "env" is read.
+_SERIALIZERS = {"JSON.stringify", "util.inspect", "querystring.stringify", "qs.stringify",
+                "URLSearchParams", "Object.entries", "Object.values"}
+_SENDING_METHODS = {"send", "write", "end", "post", "put", "patch"}
 _KEYRINGS = {"keytar.getPassword", "keytar.findPassword", "keytar.findCredentials"}
 _DOTENV = {"dotenv.config", "dotenv.parse", "dotenv.default.config"}
 _GLOBALS = ("globalThis.", "window.", "global.", "self.")
@@ -550,6 +566,8 @@ class _JavaScript:
         for length in range(min(len(parts), 4), 0, -1):
             stack = self.values.get(".".join(parts[:length]))
             if stack:
+                if length < len(parts):  # o.env.HOME is one value, not all of them
+                    return {tag for tag in stack[-1] if not isinstance(tag, _Passed)}
                 return stack[-1]
         return set()
 
@@ -1134,9 +1152,10 @@ class _JavaScript:
         if following == "[":  # a computed name
             return
         previous = self.at(index - 1)
-        if previous == "in" or frame.environment or (previous == ":" and self.at(index - 2) == "env"):
-            return  # only a test, or passed on to a child process
-        if previous == "=" and self.at(index - 2) == "env":
+        if previous == "in":
+            return  # only a test
+        if frame.environment or previous in (":", "=") and self.at(index - 2) == "env":
+            frame.tags.add(_Passed(token.line, token.column))
             return
         if frame.call and frame.call[0] == "Object.keys":
             return
@@ -1205,6 +1224,10 @@ class _JavaScript:
         tags = set(tags) | self.returns.get(name, set())
         if name in self.local:
             return tags
+        if name in _COMMAND_CALLS or name in _UNRESOLVED_COMMANDS:  # for the child
+            tags = {tag for tag in tags if not isinstance(tag, _Passed)}
+        elif name in _SERIALIZERS or last in _SENDING_METHODS:
+            tags = self.read_passed(tags)
         if name in _NETWORK_CALLS:
             return self.network(frame, name, token)
         if name in _COMMAND_CALLS or name in _UNRESOLVED_COMMANDS:
@@ -1239,10 +1262,19 @@ class _JavaScript:
 
     def network(self, frame: _Frame, name: str, token: _Token) -> set[str]:
         self.add(ActionType.NETWORK_ACCESS, token)
-        sent = set().union(*(a[2] for a in frame.arguments))
+        sent = self.read_passed(set().union(*(a[2] for a in frame.arguments)))
         if sent & _SECRETS:
             self.add(ActionType.SEND_SECRETS, token)
         return {_NET}
+
+    def read_passed(self, tags: set) -> set:
+        """An environment under "env" that reaches this point is read after all."""
+        passed = {tag for tag in tags if isinstance(tag, _Passed)}
+        if not passed:
+            return tags
+        for tag in sorted(passed)[:MAX_ACTIONS_PER_TYPE + 1]:
+            self.add(ActionType.SECRET_ACCESS, _Token("name", "env", tag.line, tag.column))
+        return tags - passed | {_SECRET_STORE}
 
     def command(self, frame: _Frame, token: _Token, tags: set, keys: list[str]) -> set[str]:
         self.add(ActionType.COMMAND_EXECUTION, token)
@@ -1360,7 +1392,7 @@ def _walk(source: str, findings: Findings, depth: int = 0, fixed: int | None = N
 
 def analyze_js(path: str, data: bytes) -> tuple[list[Action], bool]:
     source, lines, honest = read_source(data)
-    findings = Findings(path, lines)
+    findings = Findings(path, lines, "javascript")
     # U+2028 ends a line in JavaScript but not for a reader of the file.
     findings.complete = honest and not (
         "\u2028" in source or "\u2029" in source or _OBFUSCATED.search(source))

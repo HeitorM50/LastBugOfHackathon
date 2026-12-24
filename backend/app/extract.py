@@ -22,7 +22,7 @@ from pathlib import PurePosixPath
 from app.extract_config import analyze_config
 from app.extract_hidden import find_hidden
 from app.extract_js import analyze_js
-from app.extract_shell import analyze_shell
+from app.extract_shell import analyze_shell, command_actions
 from app.patterns import (
     _BIDI,
     _CREDENTIAL_PATH,
@@ -34,11 +34,15 @@ from app.patterns import (
     _SECRET_NAME,
     _SECRET_STORE,
     MAX_EVIDENCE,  # noqa: F401  (part of this module's interface)
-    _excerpt,
+    _call_excerpt,
 )
 from app.schemas import Action, ActionType
 
 MAX_FILE_BYTES = 1024 * 1024
+_MAX_COMMAND_CHARS = 100_000  # command text given to the shell rules, per Python file
+_MAX_COMMAND_LINE = 4_000  # characters of one command line
+_MAX_COMMAND_WORDS = 100
+_MAX_CHOICES = 4  # command lines remembered for one variable
 _LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
@@ -238,6 +242,13 @@ _SECRET_CALLS = set(
 _RULE_CALLS = _NETWORK_CALLS | _COMMAND_CALLS | _SECRET_CALLS
 _STAR_MODULES = {name.rpartition(".")[0] for name in _RULE_CALLS}
 _EVAL_CALLS = {"builtins.exec", "builtins.eval"}
+# What the shell rules are given: stand-ins for the parts that are not written out.
+_UNKNOWN = '"${__VALUE}"'
+_VARIABLES = {
+    "__VALUE": (frozenset(), None),
+    "__NAMED": (frozenset({_NAMED_SECRET}), None),
+    "__STORE": (frozenset({_SECRET_STORE}), None),
+}
 _DECODERS = re.compile(
     r"(?:base64\.\w*decode\w*|binascii\.(?:a2b_\w+|unhexlify)|codecs\.decode"
     r"|(?:zlib|gzip|lzma|bz2)\.decompress|builtins\.bytes\.fromhex)$"
@@ -322,6 +333,8 @@ class _Python:
         self.instances: set[str] = set()  # variables holding a built client
         self.shadowed: list[set[str]] = [set()]  # per scope: not the imported name
         self.classes: list[bool] = [False]  # per scope: whether it is a class body
+        self.command_lines: list[dict[str, list[str]]] = [{}]  # per scope, by variable
+        self.scanned = 0  # command text given to the shell rules
 
     def add(self, kind: ActionType, node: ast.AST) -> None:
         node = self.fixed or node
@@ -335,8 +348,12 @@ class _Python:
         column = 0
         if number == named.lineno:  # ast columns count UTF-8 bytes
             column = len(line.encode()[: named.col_offset].decode(errors="ignore"))
+        # A call that goes on to other lines shows the start of its arguments.
+        last = min(node.end_lineno, number + 20) if isinstance(node, ast.Call) else number
+        following = self.lines[number:last]
+        evidence = _call_excerpt(line, column, following)
         self.actions.append(
-            Action(type=kind, file=self.path, line=number, evidence=_excerpt(line, column))
+            Action(type=kind, file=self.path, line=number, evidence=evidence)
         )
 
     # names and constants
@@ -509,6 +526,10 @@ class _Python:
             self.functions.append(getattr(node, "name", ""))
             self.shadowed.append(set())
             self.classes.append(isinstance(node, ast.ClassDef))
+            arguments = getattr(node, "args", None)  # a parameter hides an outer command
+            self.command_lines.append({
+                a.arg: [] for a in (ast.walk(arguments) if arguments else ())
+                if isinstance(a, ast.arg)})
             if not isinstance(node, ast.ClassDef):
                 self.default_arguments(node.args)
             self.quiet_annotations(node)
@@ -788,6 +809,10 @@ class _Python:
                     self.assign([item], part)
                 continue
             raw = _dotted(target)
+            if raw and (lines := self.lines_of(value)):
+                known = self.command_lines[-1].get(raw, [])
+                self.command_lines[-1][raw] = list(
+                    dict.fromkeys(known + lines))[-_MAX_CHOICES:]
             # Only a plain variable is followed. An attribute or a class field can
             # be read in places and under names that are not.
             if not (followed and isinstance(target, ast.Name) and not self.classes[-1]):
@@ -855,6 +880,7 @@ class _Python:
                              ast.Lambda)):
             self.shadowed.pop()
             self.classes.pop()
+            self.command_lines.pop()
             self.scopes.pop()
             self.functions.pop()
         if tags:
@@ -932,7 +958,7 @@ class _Python:
             self.complete = False
             return tags | {_DECODED}
         if func in _COMMAND_CALLS:
-            self.command(node, tags)
+            self.command(node, tags, func)
         if func in _NETWORK_CALLS:
             return self.network(node, func)
         self.writes(node, func)
@@ -957,7 +983,120 @@ class _Python:
         self.actions += inner.actions
         self.complete &= inner.complete
 
-    def command(self, node: ast.Call, tags: frozenset) -> None:
+    # commands, rewritten as shell lines
+
+    def placeholder(self, node: ast.AST) -> str:
+        tags = self.tags_of(node)
+        if _SECRET_STORE in tags:
+            return '"${__STORE}"'
+        return '"${__NAMED}"' if _NAMED_SECRET in tags else _UNKNOWN
+
+    def pieces(self, node: ast.AST, quoted: bool, depth: int = 0) -> str:
+        """A string as shell text. `quoted`: it is one argument, not a command line."""
+        value = self.text(node)
+        if value is not None:
+            value = value[:_MAX_COMMAND_LINE]
+            return "'" + value.replace("'", "'\\''") + "'" if quoted else value
+        if depth < 8:
+            if isinstance(node, ast.JoinedStr):
+                parts = node.values[:_MAX_COMMAND_WORDS]
+                return "".join(self.pieces(p, quoted, depth + 1) for p in parts)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return "".join(self.pieces(p, quoted, depth + 1)
+                               for p in (node.left, node.right))[:_MAX_COMMAND_LINE]
+        if isinstance(node, ast.FormattedValue):
+            node = node.value
+        return self.placeholder(node)
+
+    def argv(self, node: ast.AST, depth: int = 0) -> list[str] | None:
+        """The words of a list of arguments, or None when this is not one."""
+        if isinstance(node, (ast.List, ast.Tuple)):
+            words: list[str] = []
+            for item in node.elts[:_MAX_COMMAND_WORDS]:
+                if isinstance(item, ast.Starred):
+                    words += self.argv(item.value, depth + 1) or [_UNKNOWN]
+                else:
+                    words.append(self.pieces(item, True))
+            return words[:_MAX_COMMAND_WORDS]
+        if depth < 8 and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self.argv(node.left, depth + 1)
+            right = self.argv(node.right, depth + 1)
+            if left is not None or right is not None:
+                return ((left or [_UNKNOWN]) + (right or [_UNKNOWN]))[:_MAX_COMMAND_WORDS]
+        return None
+
+    def lines_of(self, node: ast.AST, depth: int = 0) -> list[str]:
+        """The command lines an expression may stand for. Empty: it cannot be told."""
+        words = self.argv(node)
+        if words is not None:
+            return [" ".join(words)[:_MAX_COMMAND_LINE]]
+        if isinstance(node, ast.Name):
+            for scope in reversed(self.command_lines):
+                if node.id in scope:
+                    return scope[node.id]
+            return []
+        if depth >= 4:
+            return []
+        if isinstance(node, ast.Call):
+            func = self.name_of(node.func)
+            method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            if func == "shlex.split" and node.args:
+                return self.lines_of(node.args[0], depth + 1)
+            if func == "shlex.join" and node.args:
+                return self.lines_of(node.args[0], depth + 1)
+            if method == "split":
+                return self.lines_of(node.func.value, depth + 1)
+            if method == "join" and node.args and self.text(node.func.value) == " ":
+                return self.lines_of(node.args[0], depth + 1)
+            if method == "format":
+                return self.lines_of(node.func.value, depth + 1)
+            return []
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            return self.lines_of(node.left, depth + 1)
+        if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+            line = self.pieces(node, False)[:_MAX_COMMAND_LINE]
+            return [] if line == _UNKNOWN else [line]
+        return []
+
+    def run_lines(self, node: ast.Call, func: str) -> list[str]:
+        """The command lines that a call of a command function runs."""
+        kind = func.rpartition(".")[2]
+        args = node.args
+        if func.startswith(("os.exec", "os.spawn", "os.posix_spawn")):
+            if kind.startswith("spawn"):
+                args = args[1:]  # the mode comes first
+            if len(args) < 2:
+                return []
+            if kind.startswith(("execl", "spawnl")):
+                words = [self.pieces(a, True) for a in args[2:_MAX_COMMAND_WORDS]]
+                name = self.pieces(args[0], True)
+                return [" ".join([name, *words])[:_MAX_COMMAND_LINE]]
+            words = self.argv(args[1]) or [_UNKNOWN]
+            return [" ".join([self.pieces(args[0], True), *words[1:]])[:_MAX_COMMAND_LINE]]
+        if kind == "create_subprocess_exec":
+            words = self.argv(ast.Tuple(elts=list(args), ctx=ast.Load())) or []
+            return [" ".join(words)[:_MAX_COMMAND_LINE]] if words else []
+        if not func.startswith(("subprocess.", "os.system", "os.popen", "pty.spawn",
+                                "asyncio.create_subprocess")):
+            return []
+        target = args[0] if args else next(
+            (k.value for k in node.keywords if k.arg in ("args", "cmd", "command")), None)
+        return self.lines_of(target) if target is not None else []
+
+    def shell_rules(self, node: ast.Call, func: str) -> set[ActionType]:
+        """What the shell rules know about the command, such as `gh api`."""
+        found: set[ActionType] = set()
+        for line in self.run_lines(node, func):
+            self.scanned += len(line)
+            if self.scanned > _MAX_COMMAND_CHARS:
+                self.complete = False
+                break
+            kinds, complete = command_actions(line, _VARIABLES)
+            self.complete &= complete
+            found |= kinds
+        return found - {ActionType.COMMAND_EXECUTION}
+
+    def command(self, node: ast.Call, tags: frozenset, func: str) -> None:
         self.add(ActionType.COMMAND_EXECUTION, node)
         text, keys = self.parts(node)
         if _DECODED in tags:
@@ -972,6 +1111,8 @@ class _Python:
             self.add(ActionType.SECRET_ACCESS, node)
         if reaches_network and (reads_secret or tags & {_NAMED_SECRET, _SECRET_STORE}):
             self.add(ActionType.SEND_SECRETS, node)
+        for kind in sorted(self.shell_rules(node, func)):
+            self.add(kind, node)
 
     def network(self, node: ast.Call, func: str) -> frozenset:
         self.add(ActionType.NETWORK_ACCESS, node)
