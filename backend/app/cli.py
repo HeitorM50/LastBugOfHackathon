@@ -50,7 +50,7 @@ def _name(skill: SkillFiles) -> str:
 
 
 def _as_json(skill: SkillFiles, result: Analysis) -> str:
-    """The fields of POST /analyze, with the commit and whether the AI ran."""
+    """The fields of POST /analyze, with the commit and why the AI did not run."""
     data = {
         "skill": _name(skill),
         "promise": result.promise.model_dump(),
