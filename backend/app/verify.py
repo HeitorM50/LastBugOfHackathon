@@ -6,6 +6,10 @@ space, and the Markdown marks ` and * may be missing, because models often leave
 out. Everything else must be exactly what the file says. A quote that is not
 there never becomes an action. Neither does a quote from a file too big for the
 extractors to read.
+
+A long quote of an action may also differ where the model slips when it copies
+several lines: the break between two lines is gone, or one of its lines lost a
+letter at the start. Every other character must still be in the file.
 """
 
 import re
@@ -19,6 +23,9 @@ from app.schemas import Action, ActionType
 
 
 _MARKS = re.compile(r"[`*]")
+_SPACED_MARKS = re.compile(r"[ `*]")
+# A shorter quote with its spaces removed could match the inside of other words.
+_MIN_UNSPACED_CHARS = 20
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,7 @@ class _Source:
                 length += len(part) + 1
         self.text = " ".join(parts)
         self._plain: str | None = None  # the text without marks, made when needed
+        self._unspaced: str | None = None  # also without spaces
 
     def find(self, quote: str) -> tuple[int, int] | None:
         """The line where the quote first starts and its position there, or None.
@@ -62,21 +70,46 @@ class _Source:
             position = self._find_without_marks(wanted)
         if position < 0:
             return None
+        return self._place(position)
+
+    def find_copied(self, quote: str) -> tuple[int, int] | None:
+        """Like `find`, forgiving the slips of a copy of several lines."""
+        found = self.find(quote)
+        if found:
+            return found
+        wanted = _SPACED_MARKS.sub("", " ".join(quote.split()))
+        if len(wanted) >= _MIN_UNSPACED_CHARS:
+            if self._unspaced is None:
+                self._unspaced = _SPACED_MARKS.sub("", self.text)
+            position = self._unspaced.find(wanted)
+            if position >= 0:
+                return self._place(self._restore(position, _SPACED_MARKS))
+        # Each line of the quote on its own, and all of them must be there.
+        lines = [line for line in quote.splitlines() if any(c.isalnum() for c in line)]
+        lines = [line for line in lines if not line.lstrip().startswith("```")]
+        if len(lines) < 2:
+            return None
+        places = [self.find(line) for line in lines]
+        return places[0] if all(places) else None
+
+    def _place(self, position: int) -> tuple[int, int]:
         index = bisect_right(self.starts, position) - 1
         return self.numbers[index], position - self.starts[index]
+
+    def _restore(self, position: int, removed: re.Pattern) -> int:
+        """Turn a position in the text without `removed` into one in the text."""
+        for character in removed.finditer(self.text):
+            if character.start() > position:
+                break
+            position += 1  # one character that the shorter text does not have
+        return position
 
     def _find_without_marks(self, wanted: str) -> int:
         """The position in the text of a quote that differs only in ` and *, or -1."""
         if self._plain is None:
             self._plain = _MARKS.sub("", self.text)
         position = self._plain.find(_MARKS.sub("", wanted).strip())
-        if position < 0:
-            return -1
-        for mark in _MARKS.finditer(self.text):
-            if mark.start() > position:
-                break
-            position += 1  # one character that the plain text does not have
-        return position
+        return -1 if position < 0 else self._restore(position, _MARKS)
 
     def column(self, number: int, offset: int) -> int:
         """Turn a position counted with single spaces into one in the real line."""
@@ -117,7 +150,7 @@ def check_quotes(
         if _readable(files, file):
             if file not in sources:
                 sources[file] = _Source(files[file])
-            found = sources[file].find(quote)
+            found = sources[file].find_copied(quote)
         if found is None:
             discarded += 1
             continue

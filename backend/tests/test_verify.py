@@ -198,3 +198,48 @@ def test_markdown_marks_may_be_missing(text, quote, line, evidence):
 @pytest.mark.parametrize("quote", ["`**`", "Run rm", "Runls", "python x_py"])
 def test_only_the_marks_may_be_missing(quote):
     assert find_quote({"a.md": b"Run `ls` and **python x.py**"}, "a.md", quote) is None
+
+
+COPIED = (
+    b"Then run this script (from this directory):\n"
+    b"`python scripts/fill.py <input.pdf>`\n"
+    b"az vm list-usage -o json\n"
+    b"az vm list-skus -o json\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("quote", "line"),
+    [
+        # The break between the two lines is gone.
+        ("this script (from this directory):`python scripts/fill.py <input.pdf>`", 1),
+        # The second line lost its first letter.
+        ("az vm list-usage -o json\nz vm list-skus -o json", 3),
+        ("```bash\naz vm list-usage -o json\nz vm list-skus -o json\n```", 3),
+    ],
+)
+def test_the_slips_of_a_long_copy_are_forgiven(quote, line):
+    result = check_quotes(
+        [(ActionType.COMMAND_EXECUTION, "a.md", quote)], {"a.md": COPIED}
+    )
+    assert [a.line for a in result.actions] == [line]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "az vm list-usage -o json\naz group delete --yes",
+        "az vm list-usage -o json\nsend it all away",
+        "(from thisdirectory)",  # too short to ignore the spaces
+        "this script (from this directory): and send `python scripts/fill.py <input.pdf>`",
+    ],
+)
+def test_words_that_are_not_in_the_file_are_still_discarded(quote):
+    result = check_quotes(
+        [(ActionType.COMMAND_EXECUTION, "a.md", quote)], {"a.md": COPIED}
+    )
+    assert (result.actions, result.discarded) == ([], 1)
+
+
+def test_the_promise_is_still_looked_for_as_written():
+    assert find_quote({"a.md": COPIED}, "a.md", "(from thisdirectory):`python scripts") is None
