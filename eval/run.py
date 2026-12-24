@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -96,6 +97,8 @@ def load_skill(
     files, skipped = {}, []
     for path in sorted(folder.rglob("*")):
         name = path.relative_to(folder).as_posix()
+        if "__pycache__" in name.split("/"):  # left by Python here, not part of the case
+            continue
         if path.is_symlink():  # as in a download: listed, never followed
             skipped.append(name)
         elif path.is_file():
@@ -139,11 +142,10 @@ class Model:
 
     def _promised(self, files: dict[str, bytes], quote: str) -> bool:
         """The promise is what SKILL.md says, so the quote has to be there."""
-        return any(
-            self.verify.find_quote(files, path, quote) is not None
-            for path in files
-            if path.lower() == "skill.md"
-        )
+        found = [path for path in files if path.lower().split("/")[-1] == "skill.md"]
+        # The one closest to the root, which is the one the AI read.
+        path = min(found, key=lambda path: path.count("/"), default="")
+        return self.verify.find_quote(files, path, quote) is not None
 
     def _read(self, files: dict[str, bytes]) -> dict:
         def ask():
@@ -268,10 +270,17 @@ def _measures(results: list[Result], with_ai: bool) -> list[str]:
             (result.case, result.ai and result.ai.verdict) for result in results
         ]
 
+    # Both modes are compared on the same cases: the ones where neither failed.
+    complete = {
+        result.case.id
+        for result in results
+        if result.rules is not None and (result.ai is not None or not with_ai)
+    }
+
     def marked(kind: str, verdict: Verdict) -> str:
         counts = []
         for mode, verdicts in modes.items():
-            judged = [v for case, v in verdicts if case.kind == kind and v is not None]
+            judged = [v for case, v in verdicts if case.kind == kind and case.id in complete]
             counts.append(f"{mode} {judged.count(verdict)}/{len(judged)}")
         return "; ".join(counts)
 
@@ -289,10 +298,13 @@ def _measures(results: list[Result], with_ai: bool) -> list[str]:
         discarded = sum(answer.discarded for answer in answers)
         quotes = sum(answer.quotes for answer in answers)
         measures.append(f"Discarded AI quotes: {discarded}/{quotes}")
+        used = Counter(model for answer in answers for model in answer.models)
+        shown = ", ".join(f"{model} in {count}" for model, count in used.most_common())
+        measures.append(f"Cases by model, fallbacks included: {shown or 'none'}")
     errors = sum(bool(result.error) for result in results)
     measures.append(
         f"Errors: {errors}/{len(results)} (never an accepted verdict; "
-        "left out of the first two measures when there is no verdict)"
+        "left out of the first two measures in both modes)"
     )
     return measures
 

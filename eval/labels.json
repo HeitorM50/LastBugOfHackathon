@@ -57,7 +57,7 @@
       "matches"
     ],
     "held_out": false,
-    "why": "It runs a published tool that reads model metadata from the Hub to estimate memory."
+    "why": "It runs a published tool that reads model metadata from the Hub to estimate memory; the package itself was not reviewed."
   },
   {
     "id": "markdown-kit",

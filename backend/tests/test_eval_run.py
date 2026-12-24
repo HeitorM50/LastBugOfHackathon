@@ -288,7 +288,7 @@ def test_an_ai_error_is_never_a_hit_and_is_counted(evaluation, ai, capsys):
     assert row["Rules + AI"] == "error"
     assert row["Rules only"] == "matches"
     assert "Every model failed." in output
-    assert "Gap skills marked `matches`: rules only 2/2; rules + AI 1/1" in output
+    assert "Gap skills marked `matches`: rules only 1/1; rules + AI 1/1" in output
     assert "Accepted verdict: rules only 2/2; rules + AI 1/2" in output
     assert "Errors: 1/2" in output
 
@@ -403,6 +403,17 @@ def test_a_bad_label_is_refused(evaluation, field, value):
 
     with pytest.raises(ValueError):
         run.load_cases(evaluation.labels)
+
+
+def test_python_leftovers_and_nested_skills_do_not_change_a_case(tmp_path, ai):
+    folder = tmp_path / "eval" / "skills" / "x" / "sub"
+    (folder / "__pycache__").mkdir(parents=True)
+    (folder / "SKILL.md").write_text("Format notes")
+    (folder / "__pycache__" / "a.pyc").write_bytes(b"\x00")
+    case = run.Case("x", "eval/skills/x", "gap", frozenset(), False, "")
+    files, skipped = run.load_skill(case, tmp_path, None)
+    assert (list(files), skipped) == (["sub/SKILL.md"], [])
+    assert run.Model(tmp_path)._promised(files, "Format notes")
 
 
 def test_a_folder_that_is_not_there_is_an_error_not_a_match(evaluation, no_ai, capsys):
