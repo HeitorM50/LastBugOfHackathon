@@ -136,7 +136,9 @@ class Model:
             files,
             skipped,
             read=lambda files: self._read(files, repetition),
-            judge=lambda promise, actions: self._judge(files, promise, actions, repetition),
+            judge=lambda promise, actions, files: self._judge(
+                files, promise, actions, repetition
+            ),
         )
         if not result.ai_ran:
             raise self.ai.AIError(result.problem)
@@ -173,7 +175,7 @@ class Model:
         repetition: int,
     ):
         def ask():
-            judgement = self.ai.judge_actions(promise, actions)
+            judgement = self.ai.judge_actions(promise, actions, files)
             return {
                 "actions": [action.model_dump(mode="json") for action in judgement.actions],
                 "model": judgement.model,
