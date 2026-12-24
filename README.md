@@ -27,13 +27,13 @@ curl http://127.0.0.1:8410/analyze -H 'Content-Type: application/json' \
   -d '{"link": "https://github.com/anthropics/skills/tree/main/skills/pdf"}'
 ```
 
-`GET /health` answers when the server is up. Without a key the API still answers, with the rules only and `"ai_ran": false`. Run a single uvicorn worker, because the limits are per process.
+`GET /health` answers when the server is up. `source` in the answer says which version was checked: owner, repository, folder and full commit. The result is only for that commit, and a link with it as the branch (`/tree/<commit>/<folder>`) checks it again. Without a key the API still answers, with the rules only and `"ai_ran": false`. Run a single uvicorn worker, because the limits are per process.
 
 No file from an analyzed skill is ever executed.
 
 ## Limits of the server
 
-- A full report is kept in memory by repository, folder and commit (at most 200 reports and 16 MB), and the commit of a link is asked from GitHub every time. Reports without the AI, reports with a failed download and errors are not kept. A restart empties the cache.
+- A full report is kept in memory by repository, folder and commit (at most 200 reports and 16 MB), and the commit of a link is asked from GitHub every time. Reports without the AI, reports with a failed download and errors are not kept. A restart empties the cache, so the link of a report then runs a new analysis of the same commit, and the AI part can differ a little.
 - Requests for the same commit at the same time share one analysis.
 - Two analyses run at once. Six more can wait up to 20 s for a place, and then the answer is 503.
 - One visitor address can start 20 new analyses and make 120 requests in 10 minutes, and then gets 429 with `Retry-After`. On Render the address is read from `CF-Connecting-IP`; `X-Forwarded-For` can be forged and is not used. Addresses stay in memory only.

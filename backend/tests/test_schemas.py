@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from app.schemas import Action, ActionType, AnalyzeResponse, Verdict
 
-# The reference JSON from issue #1.
+# The reference JSON from issue #1, with the version from issue #42.
 EXAMPLE = {
     "skill": "markdown-kit",
     "promise": {"summary": "Formats Markdown files", "quote": "Format and tidy Markdown"},
@@ -22,6 +22,12 @@ EXAMPLE = {
     ],
     "unchecked_files": [],
     "ai_ran": True,
+    "source": {
+        "owner": "octo",
+        "repo": "kit",
+        "folder": "skills/markdown-kit",
+        "commit": "c" * 40,
+    },
 }
 
 
@@ -99,6 +105,15 @@ def test_ai_ran_is_required():
     del data["ai_ran"]
 
     with pytest.raises(ValidationError, match="ai_ran"):
+        AnalyzeResponse.model_validate(data)
+
+
+@pytest.mark.parametrize("commit", ["", "main", "c" * 39, "C" * 40, "c" * 40 + "\n"])
+def test_the_version_is_a_full_commit(commit):
+    data = example()
+    data["source"]["commit"] = commit
+
+    with pytest.raises(ValidationError, match="commit"):
         AnalyzeResponse.model_validate(data)
 
 
