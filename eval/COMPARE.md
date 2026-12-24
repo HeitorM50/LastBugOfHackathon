@@ -42,6 +42,8 @@ SkillGap has verdicts and no severity, so it is mapped like this:
 | `could_not_verify` | yes | no |
 | `matches` | no | no |
 
+When SkillGap with AI is asked several times about a case, its verdict is the one given more than half of the times. Without one, the case is an `error`. This rule was written before the final evaluation.
+
 `could_not_verify` counts as an alert because it asks the reader to look. On a coherent skill it is a false alarm, even when our own labels accept it.
 
 ## Where we lose

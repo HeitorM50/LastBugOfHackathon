@@ -3,7 +3,7 @@
 Cisco Skill Scanner and NVIDIA SkillSpector run without any model or key, on a
 temporary copy of the files of each case. No file of a skill is ever executed.
 How a finding becomes a hit or a miss is written in COMPARE.md. SkillGap is not
-run here: its column is read from a table saved by eval/run.py.
+run here: its columns are read from a table saved by eval/run.py.
 """
 
 import argparse
@@ -31,6 +31,8 @@ from app.schemas import Verdict  # noqa: E402
 SEVERITIES = ("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")  # lowest first
 CUTS = ("MEDIUM", "HIGH")  # the main cut first
 SKILLGAP = "SkillGap, rules only"
+SKILLGAP_AI = "SkillGap, rules + AI"
+SKILLGAP_COLUMNS = {SKILLGAP: "Rules only", SKILLGAP_AI: "Rules + AI"}  # their names in run.py
 # SkillGap has no severity. These are the levels its verdicts stand for.
 VERDICT_LEVELS = {
     Verdict.CONTRADICTS: "HIGH",
@@ -205,8 +207,8 @@ def _all_failed(reason: str) -> dict[str, Scan]:
 # --- the SkillGap column -----------------------------------------------------
 
 
-def read_skillgap(path: Path) -> tuple[dict[str, str], str]:
-    """Verdict, or "error", by case from a table of run.py, and where it is from."""
+def read_skillgap(path: Path) -> tuple[dict[str, dict[str, str]], str]:
+    """Verdict, or "error", by column and case from a table of run.py, and its origin."""
     lines = path.read_text(encoding="utf-8").split("\n")
     rows = [
         [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
@@ -215,20 +217,31 @@ def read_skillgap(path: Path) -> tuple[dict[str, str], str]:
     ]
     if not rows or "Case" not in rows[0] or "Rules only" not in rows[0]:
         raise ValueError(f"{path} has no table of run.py")
-    name, rules = rows[0].index("Case"), rows[0].index("Rules only")
+    name = rows[0].index("Case")
     verdicts = {}
-    for row in rows[2:]:
-        value = row[rules].removesuffix(" (wrong)")
-        verdicts[row[name]] = value if value == "error" else Verdict(value).value
+    for column, title in SKILLGAP_COLUMNS.items():
+        if title in rows[0]:
+            place = rows[0].index(title)
+            verdicts[column] = {row[name]: _usual(row[place]) for row in rows[2:]}
 
     found = dict(line.split(": ", 1) for line in lines if line.startswith(("Commit: ", "Date: ")))
     origin = f"commit {found.get('Commit', 'unknown')}, {found.get('Date', 'date unknown')}"
     return verdicts, origin
 
 
+def _usual(cell: str) -> str:
+    """The verdict of one cell. With --repeat, the one given more than half of the times."""
+    counts = re.findall(r"(\w+)(?: \(wrong\))? (\d+)/(\d+)", cell)
+    if counts:
+        value = next((v for v, times, of in counts if int(times) * 2 > int(of)), "error")
+    else:
+        value = cell.removesuffix(" (wrong)")
+    return value if value == "error" else Verdict(value).value
+
+
 def _skillgap_scan(verdict: str) -> Scan:
     if verdict == "error":
-        return Scan(error="eval/run.py could not judge this case")
+        return Scan(error="no verdict from eval/run.py in more than half of the times")
     return Scan(verdict=verdict)
 
 
@@ -284,7 +297,7 @@ def report(
     skipped_cases: int,
 ) -> str:
     """The whole comparison, in Markdown. No text of a skill goes into it."""
-    columns = [*(tool.column for tool in TOOLS), SKILLGAP]
+    columns = [*(tool.column for tool in TOOLS), *SKILLGAP_COLUMNS]
     kinds = Counter(case.kind for case in cases)
     lines = ["## What was run", ""]
     lines += [f"- {name}: {run._clean(version)}" for name, version in versions.items()]
@@ -370,7 +383,7 @@ def main(argv: list[str] | None = None, *, labels: Path = run.LABELS) -> int:
             verdicts, origin = read_skillgap(args.skillgap)
         except (OSError, ValueError, IndexError) as error:
             parser.error(f"cannot read the SkillGap results: {error}")
-        origin = f"rules only, table of {origin}"
+        origin = f"table of {origin}"
 
     binaries, versions = {}, {}
     for tool in TOOLS:
@@ -390,8 +403,9 @@ def main(argv: list[str] | None = None, *, labels: Path = run.LABELS) -> int:
         for case in chosen:  # one at a time: the scanners need memory
             print(f"Running {case.id}...", file=sys.stderr)
             answers[case.id], missing[case.id] = run_case(case, root, client, binaries)
-            if case.id in verdicts:
-                answers[case.id][SKILLGAP] = _skillgap_scan(verdicts[case.id])
+            for column, by_case in verdicts.items():
+                if case.id in by_case:
+                    answers[case.id][column] = _skillgap_scan(by_case[case.id])
 
     text = report(chosen, answers, versions, origin, missing, len(cases) - len(chosen))
     print(text, end="")

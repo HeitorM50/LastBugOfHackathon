@@ -12,6 +12,10 @@ export const reportHref = (link: string) =>
 /** Made-up examples have their own addresses, apart from every real link. */
 export const exampleHref = (skill: string) => `#/example/${skill}`;
 
+/** The whole address of a screen, to send to someone. */
+export const addressOf = (href: string) =>
+  window.location.origin + window.location.pathname + href;
+
 export function parseRoute(hash: string): Route {
   const report = /^#\/report\/(.+)$/.exec(hash);
   if (report?.[1]) {

@@ -25,6 +25,14 @@ export interface Action {
   reason: string | null;
 }
 
+/** The version that was checked, with the branch already turned into a commit. */
+export interface Source {
+  owner: string;
+  repo: string;
+  folder: string; // "" for the whole repository
+  commit: string; // 40 hexadecimal digits
+}
+
 export interface AnalyzeResponse {
   skill: string;
   promise: SkillPromise;
@@ -32,4 +40,7 @@ export interface AnalyzeResponse {
   actions: Action[];
   unchecked_files: string[];
   ai_ran: boolean; // false: only the rules ran, and no action was judged
+  // The API always sends it. null: an example, or an answer without a usable one,
+  // like that of an older API during a deploy.
+  source: Source | null;
 }

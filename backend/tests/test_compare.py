@@ -420,10 +420,10 @@ def test_the_skillgap_column_comes_from_the_table_of_run_py(bench, capsys, tmp_p
     assert medium[ALARMS]["SkillGap, rules only"] == "1/1"
     high = table(output, "Totals with alerts at high or higher")
     assert high[MISSED]["SkillGap, rules only"] == "2/2"
-    assert "SkillGap: rules only, table of commit " in output
+    assert "SkillGap: table of commit " in output
 
 
-def test_the_ai_column_of_a_results_file_is_not_used(tmp_path):
+def test_both_skillgap_columns_are_read_and_repeats_need_a_majority(tmp_path):
     saved = tmp_path / "results.md"
     saved.write_text(
         "Commit: abc\nDate: 2026-01-02\n\n"
@@ -431,11 +431,23 @@ def test_the_ai_column_of_a_results_file_is_not_used(tmp_path):
         "| --- | --- | --- | --- | --- |\n"
         "| one | gap | unexplained | matches (wrong) | unexplained |\n"
         "| two | gap | unexplained | error | error |\n"
+        "| three | gap | unexplained | matches (wrong) | unexplained 2/3, error 1/3 |\n"
+        "| four | gap | unexplained | matches (wrong) | matches (wrong) 3/3 |\n"
+        "| five | gap | contradicts | matches (wrong) | "
+        "contradicts 1/3, matches (wrong) 1/3, error 1/3 |\n"
     )
 
     verdicts, origin = compare.read_skillgap(saved)
 
-    assert verdicts == {"one": "matches", "two": "error"}
+    rules = dict.fromkeys(("one", "three", "four", "five"), "matches")
+    assert verdicts[compare.SKILLGAP] == rules | {"two": "error"}
+    assert verdicts[compare.SKILLGAP_AI] == {
+        "one": "unexplained",
+        "two": "error",
+        "three": "unexplained",
+        "four": "matches",
+        "five": "error",
+    }
     assert origin == "commit abc, 2026-01-02"
 
 

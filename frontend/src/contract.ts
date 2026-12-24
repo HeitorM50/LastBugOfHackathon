@@ -1,8 +1,10 @@
+import { versionLink } from "./link";
 import type {
   Action,
   ActionType,
   AnalyzeResponse,
   SkillPromise,
+  Source,
   Verdict,
 } from "./types";
 
@@ -55,6 +57,14 @@ function parseAction(value: unknown): Action | null {
   return { type, file, line: line as number, evidence, fits_promise, reason };
 }
 
+/** Without it there is still a report, only without its version and its link. */
+function parseSource(value: unknown): Source | null {
+  const { owner, repo, folder, commit } = fieldsOf(value);
+  if (!text(owner) || !text(repo) || !text(folder) || !text(commit)) return null;
+  const source = { owner, repo, folder, commit };
+  return versionLink(source) ? source : null;
+}
+
 /**
  * The report in the body of an answer, or null if it is not one. A field this
  * page does not know is left out, so the API can add one first.
@@ -67,6 +77,7 @@ export function parseReport(body: unknown): AnalyzeResponse | null {
     actions: givenActions,
     unchecked_files: unchecked,
     ai_ran,
+    source,
   } = fieldsOf(body);
   const promise = parsePromise(givenPromise);
   if (!text(skill) || !promise || !oneOf(VERDICTS, verdict)) return null;
@@ -82,5 +93,6 @@ export function parseReport(body: unknown): AnalyzeResponse | null {
     actions,
     unchecked_files: unchecked,
     ai_ran,
+    source: parseSource(source),
   };
 }

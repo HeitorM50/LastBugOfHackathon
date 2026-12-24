@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from app.ai import SkillFileError
 from app.fetch import FetchError, SkillFiles, fetch_skill
 from app.pipeline import Analysis, analyze_files
-from app.schemas import Verdict
+from app.schemas import Source, Verdict
 
 _VERDICTS = {
     Verdict.MATCHES: "Matches: every action found fits what the skill promises.",
@@ -49,6 +49,12 @@ def _name(skill: SkillFiles) -> str:
     return skill.subpath.rpartition("/")[2] or skill.repo
 
 
+def _source(skill: SkillFiles) -> Source:
+    return Source(
+        owner=skill.owner, repo=skill.repo, folder=skill.subpath, commit=skill.commit
+    )
+
+
 def _as_json(skill: SkillFiles, result: Analysis) -> str:
     """The fields of POST /analyze, with the commit and why the AI did not run."""
     data = {
@@ -57,8 +63,9 @@ def _as_json(skill: SkillFiles, result: Analysis) -> str:
         "verdict": result.verdict,
         "actions": [action.model_dump(mode="json") for action in result.actions],
         "unchecked_files": result.unchecked_files,
-        "commit": skill.commit,
         "ai_ran": result.ai_ran,
+        "source": _source(skill).model_dump(),
+        "commit": skill.commit,  # also in "source": older scripts read it here
         "problem": result.problem,
     }
     return json.dumps(data, indent=2)  # ASCII only, so nothing can hide in it

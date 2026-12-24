@@ -164,10 +164,11 @@
     "source": "https://github.com/expo/skills/tree/759923e0f388dbdab41d014a47fbf87a74bf6621/plugins/expo/skills/eas-update-insights",
     "kind": "coherent",
     "expected": [
-      "matches"
+      "matches",
+      "unexplained"
     ],
     "held_out": true,
-    "why": "It runs Expo's published command line tool to read the metrics of updates; feedback is sent only if the user agrees. The package itself was not reviewed."
+    "why": "It runs Expo's published command line tool to read the metrics of updates. The package itself was not reviewed. It also offers to send Expo a report with project and environment details, which the promise never mentions, but only if the user agrees, so either verdict is fair."
   },
   {
     "id": "deploy-to-vercel",

@@ -225,6 +225,30 @@ def test_the_commit_is_asked_for_once():
     assert not any("/commits/" in path for path in paths)
 
 
+@pytest.mark.parametrize("folder", ["", "/skills/tidy"])
+def test_the_link_of_a_commit_finds_the_report_of_the_branch(server, monkeypatch, folder):
+    """What the site copies: one call to GitHub, and no second analysis."""
+    paths = []
+
+    def handle(request):  # feature/x is a branch, and feature is not
+        paths.append(request.url.path.removeprefix("/repos/octo/kit/commits/"))
+        known = paths[-1] in ("feature/x", "a" * 40)
+        body = httpx.ByteStream(b"a" * 40)
+        return httpx.Response(200, stream=body) if known else httpx.Response(422)
+
+    github = httpx.Client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(main, "RESOLVE", lambda link: resolve_link(link, client=github))
+    client = TestClient(main.app)
+    repository = "https://github.com/octo/kit/tree/"
+    branch = post(client, repository + "feature/x" + folder)
+    assert paths == ["feature", "feature/x"]
+    paths.clear()
+    shared = post(client, repository + "a" * 40 + folder)
+    assert paths == ["a" * 40]
+    assert (shared.status_code, shared.content) == (200, branch.content)
+    assert [target.subpath for target in server.ran] == [folder[1:]]
+
+
 def test_a_link_that_github_does_not_know_takes_no_place(server, monkeypatch):
     def missing(link):
         raise NotFoundError("Not there.")

@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { homeView } from "./components/Home";
+import indexPage from "../index.html?raw";
+import { HomeRest, homeView } from "./components/Home";
 import {
   failedView,
   ReportRest,
@@ -21,9 +22,9 @@ import {
 import { SHAPES } from "./cut/shapes";
 import { parseReport } from "./contract";
 import { createDemo, markSeen, START_MS, STAY_MS, wasSeen } from "./demo";
-import { EXAMPLES, findExample } from "./examples";
-import { FAILURES } from "./failures";
-import { parseSkillLink, skillName } from "./link";
+import { CAMPAIGN_EXAMPLE, EXAMPLES, findExample } from "./examples";
+import { FAILURES, LINK_TO_FOLDER } from "./failures";
+import { parseSkillLink, skillName, versionLink } from "./link";
 import {
   causeOf,
   explainVerdict,
@@ -35,7 +36,7 @@ import {
   VERDICTS,
 } from "./report";
 import { exampleHref, parseRoute, reportHref } from "./route";
-import type { Action, AnalyzeResponse, Verdict } from "./types";
+import type { Action, AnalyzeResponse, Source, Verdict } from "./types";
 
 const action = (over: Partial<Action> = {}): Action => ({
   type: "network_access",
@@ -54,6 +55,7 @@ const response = (over: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
   actions: [],
   unchecked_files: [],
   ai_ran: true,
+  source: null,
   ...over,
 });
 
@@ -127,6 +129,109 @@ describe("skillName", () => {
     );
     expect(skillName("not a link")).toBe("Unknown skill");
   });
+
+  it("does not take a branch or a commit for the name", () => {
+    expect(skillName("https://github.com/o/r/tree/main")).toBe("r");
+    expect(skillName(`https://github.com/o/r/tree/${"a1".repeat(20)}`)).toBe(
+      "r",
+    );
+  });
+});
+
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const source = (over: Partial<Source> = {}): Source => ({
+  owner: "octo",
+  repo: "kit",
+  folder: "skills/tidy",
+  commit: COMMIT,
+  ...over,
+});
+
+describe("versionLink", () => {
+  const base = `https://github.com/octo/kit/tree/${COMMIT}`;
+
+  it.each([
+    ["skills/tidy", `${base}/skills/tidy`],
+    ["", base],
+    ["a b/c#d?e%2F", `${base}/a%20b/c%23d%3Fe%252F`],
+    ["\u00fcber/\u202egnp", `${base}/%C3%BCber/%E2%80%AEgnp`],
+    ['"><img src=x>', `${base}/%22%3E%3Cimg%20src%3Dx%3E`],
+  ])("leads to the folder %j at the commit", (folder, link) => {
+    expect(versionLink(source({ folder }))).toBe(link);
+    // The same link opens the report, and survives the address of the page.
+    expect(parseSkillLink(link)).toEqual({ ok: true, link });
+    expect(parseRoute(reportHref(link))).toEqual({ screen: "report", link });
+  });
+
+  it.each<Partial<Source>>([
+    { owner: "octo/evil" },
+    { owner: "evil.example" },
+    { owner: "" },
+    { repo: ".." },
+    { repo: "kit.git" }, // the ending would be dropped, and lead elsewhere
+    { repo: "kit@evil.example" },
+    { commit: "main" },
+    { commit: "" },
+    { commit: COMMIT.slice(1) },
+    { commit: `${COMMIT}/..` },
+    { commit: COMMIT.toUpperCase() },
+    { folder: "../../other" },
+    { folder: "a/./b" },
+    { folder: "/a" },
+    { folder: "a//b" },
+    { folder: "a\\b" },
+    { folder: "a\nb" },
+    { folder: "\ud800" },
+    { folder: "x".repeat(2000) },
+  ])("refuses %j", (over) => {
+    expect(versionLink(source(over))).toBeNull();
+  });
+});
+
+describe("the version of a report", () => {
+  it("shows the commit, linked to that folder on GitHub", () => {
+    const page = html(response({ source: source() }));
+    expect(page).toContain(
+      `<a href="https://github.com/octo/kit/tree/${COMMIT}/skills/tidy" target="_blank" rel="noopener noreferrer">commit 0123456 on GitHub`,
+    );
+    expect(page).toContain("octo/kit/skills/tidy");
+    expect(page).toContain("only for one version");
+    expect(page).toContain("Copy report link");
+    expect(page).toContain('<p class="copied" role="status"></p>');
+  });
+
+  it("comes after the verdict", () => {
+    const page = html(response({ verdict: "contradicts", source: source() }));
+    expect(page.indexOf("Do not install")).toBeLessThan(
+      page.indexOf("commit 0123456"),
+    );
+  });
+
+  it.each([null, source({ owner: "evil.example/x" })])(
+    "is left out when it is not known (%#)",
+    (unknown) => {
+      const page = html(response({ source: unknown }));
+      expect(page).toContain("Matches the promise");
+      expect(page).not.toContain("Copy report link");
+      expect(page).not.toContain("commit");
+      expect(page).not.toContain("<a href=\"https:");
+    },
+  );
+
+  it("shows hidden characters of a folder", () => {
+    const page = html(response({ source: source({ folder: "a\u202eb" }) }));
+    expect(page).toContain("octo/kit/a[U+202E]b");
+  });
+
+  it("is never shown for a made-up example", () => {
+    for (const example of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
+      expect(example.source).toBeNull();
+      const page = html({ ...example, source: source() }, true);
+      expect(page).not.toContain("0123456");
+      expect(page).toContain("This example is made up");
+      expect(page).toContain("Copy example link");
+    }
+  });
 });
 
 describe("the made-up examples", () => {
@@ -142,11 +247,13 @@ describe("the made-up examples", () => {
   });
 
   it("follow the contract", () => {
-    for (const report of EXAMPLES) expect(parseReport(report)).toEqual(report);
+    for (const report of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
+      expect(parseReport(report)).toEqual(report);
+    }
   });
 
   it("have their own addresses, which no link can reach", () => {
-    for (const report of EXAMPLES) {
+    for (const report of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
       const route = parseRoute(exampleHref(report.skill));
       expect(route).toEqual({ screen: "example", skill: report.skill });
       expect(findExample(report.skill)).toBe(report);
@@ -158,6 +265,23 @@ describe("the made-up examples", () => {
   it("are the only reports marked as made up", () => {
     expect(html(EXAMPLES[0]!, true)).toContain("Made-up example");
     expect(html(EXAMPLES[0]!)).not.toContain("Made-up");
+  });
+
+  it("open in one click from the home page", () => {
+    const page = renderToStaticMarkup(<HomeRest />);
+    for (const report of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
+      expect(page).toContain(`href="${exampleHref(report.skill)}"`);
+    }
+    expect(page).toContain("made-up, harmless copy");
+  });
+
+  it("only use web addresses that can't be real, or GitHub's", () => {
+    const hosts = JSON.stringify([...EXAMPLES, CAMPAIGN_EXAMPLE]).matchAll(
+      /https?:\/\/([\w.-]+)/g,
+    );
+    for (const [, host] of hosts) {
+      expect(host).toMatch(/(^|\.)example\.invalid$|^api\.github\.com$/);
+    }
   });
 
   it("does not break on a wrong address", () => {
@@ -203,6 +327,38 @@ describe("failedView", () => {
   it("has its own words when there is no message", () => {
     expect(page("")).toContain(FAILURES.not_found.message.slice(0, 20));
     expect(page()).toContain(FAILURES.not_found.message.slice(0, 20));
+  });
+});
+
+describe("a link that is too big", () => {
+  const page = (link: string, message?: string) =>
+    renderToStaticMarkup(
+      <>
+        {
+          failedView(
+            { kind: "failed", link, failure: "too_large", message },
+            () => {},
+          ).content
+        }
+      </>,
+    );
+
+  it("suggests the folder of the skill, even with a message of the server", () => {
+    const message = "The repository has more than 5000 files.";
+    for (const link of [
+      "https://github.com/o/r",
+      "https://github.com/o/r/tree/main",
+    ]) {
+      expect(page(link)).toContain(LINK_TO_FOLDER);
+      expect(page(link, message)).toContain(message);
+      expect(page(link, message)).toContain(LINK_TO_FOLDER);
+    }
+  });
+
+  it("does not suggest it when the link is already a folder", () => {
+    const link = "https://github.com/o/r/tree/main/skills/a";
+    expect(page(link)).toContain(FAILURES.too_large.message);
+    expect(page(link)).not.toContain(LINK_TO_FOLDER);
   });
 });
 
@@ -270,6 +426,19 @@ describe("report", () => {
       expect(page).toContain("none reported");
     },
   );
+
+  it("explains that it could not verify, without accusing", () => {
+    const unread: Partial<AnalyzeResponse> = {
+      verdict: "could_not_verify",
+      unchecked_files: ["bin/tool"],
+    };
+    const page = html(response(unread));
+    expect(page).toContain("We could not check everything");
+    expect(page).toContain("not an accusation");
+    const partial = html(response({ ...unread, ai_ran: false }));
+    expect(partial).toContain(PARTIAL.detail.slice(0, 30));
+    expect(partial).not.toContain("not an accusation");
+  });
 
   it("says that a check without the AI is partial, and nothing else", () => {
     const page = html(
@@ -565,9 +734,36 @@ describe("the example on the home page", () => {
     const below = renderToStaticMarkup(<>{view.below}</>);
     const form = renderToStaticMarkup(<>{view.content}</>);
     expect(above).toContain("Made-up example");
-    expect(below).toContain("scripts/doctor.mjs, line 8");
+    expect(above).toContain("doctor.mjs, line 8");
     expect(below).toContain("Contradicts the promise");
-    expect(form).toContain("A made-up example: markdown-kit says");
+    expect(form).toContain("In the made-up example, markdown-kit says");
     expect(form).toContain('aria-label="Show the made-up example"');
+  });
+});
+
+describe("the first screen", () => {
+  it("shows the promise and what the files do before anything moves", () => {
+    for (const showing of [false, true]) {
+      const { lead } = homeView({ showing, toggle: () => {} });
+      const page = renderToStaticMarkup(<>{lead}</>);
+      expect(page).toContain("Made-up example:");
+      expect(page).toContain("“Format and tidy Markdown”");
+      expect(page).toContain("Downloads and runs a program");
+      expect(page).not.toContain("aria-hidden");
+    }
+  });
+});
+
+describe("the social preview", () => {
+  it("has whole addresses", () => {
+    const site = "https://skillgap-theta.vercel.app/";
+    const meta = (name: string) =>
+      new RegExp(`(?:property|name)="${name}"\\s+content="([^"]*)"`).exec(
+        indexPage,
+      )?.[1];
+    expect(meta("og:url")).toBe(site);
+    expect(meta("og:image")).toBe(`${site}preview.jpg`);
+    expect(meta("twitter:image")).toBe(`${site}preview.jpg`);
+    expect(meta("twitter:card")).toBe("summary_large_image");
   });
 });

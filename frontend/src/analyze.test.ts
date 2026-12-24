@@ -19,6 +19,12 @@ const REPORT = {
   ],
   unchecked_files: [],
   ai_ran: true,
+  source: {
+    owner: "owner",
+    repo: "repo",
+    folder: "",
+    commit: "a1".repeat(20),
+  },
 };
 
 type Answer = Response | Error | "never";
@@ -229,6 +235,22 @@ describe("parseReport", () => {
   it("leaves out fields it does not know", () => {
     const actions = [{ ...found, extra: 1 }];
     expect(parseReport({ ...REPORT, extra: 1, actions })).toEqual(REPORT);
+  });
+
+  it.each([
+    undefined, // an API from before issue #42
+    null,
+    "a1",
+    {},
+    { ...REPORT.source, folder: undefined },
+    { ...REPORT.source, commit: "main" },
+    { ...REPORT.source, owner: "evil.example/x" },
+    { ...REPORT.source, folder: "../other" },
+  ])("still gives the report without a usable version (%#)", (source) => {
+    expect(parseReport({ ...REPORT, source })).toEqual({
+      ...REPORT,
+      source: null,
+    });
   });
 
   it("reads an action that was not judged", () => {

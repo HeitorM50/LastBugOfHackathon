@@ -41,6 +41,16 @@ class Action(ContractModel):
     reason: str | None = None
 
 
+class Source(ContractModel):
+    """Which version was checked. The link of the request can name a branch, which
+    moves, and a branch name can contain "/": this is what the link meant."""
+
+    owner: str
+    repo: str
+    folder: str  # "" for the whole repository
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+
+
 class AnalyzeResponse(ContractModel):
     skill: str
     promise: Promise
@@ -50,3 +60,4 @@ class AnalyzeResponse(ContractModel):
     # True only when the AI read the promise and judged every action. False: only the
     # rules ran, so no action is judged and the promise can be empty.
     ai_ran: bool
+    source: Source

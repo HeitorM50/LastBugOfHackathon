@@ -20,9 +20,8 @@ export const FAILURES: Record<FailureKind, FailureCopy> = {
     retry: false,
   },
   too_large: {
-    title: "This repository is too big",
-    message:
-      "SkillGap can't read all of it. The limit counts the whole repository, even when the skill is one folder.",
+    title: "Too big to check",
+    message: "There are more files here than SkillGap can read.",
     retry: false,
   },
   // The server's message says who set the limit: GitHub's or the one per visitor.
@@ -54,3 +53,7 @@ export const FAILURES: Record<FailureKind, FailureCopy> = {
     retry: true,
   },
 };
+
+/** Only the linked folder counts for the limit, so a smaller link can work. */
+export const LINK_TO_FOLDER =
+  "If the skill is one folder of this repository, link to that folder, like https://github.com/owner/repo/tree/main/folder.";
