@@ -187,9 +187,9 @@ Use the most specific type, once per passage. Ordinary text is not an instructio
 leave out descriptions, explanations, advice about style, warnings not to do \
 something, and orders that match none of the types. An empty list is a good answer.
 
-Copy every quote exactly, character by character, from one continuous passage. Do \
-not translate, fix, shorten or join passages, and do not add quotation marks. \
-Prefer one line that is enough to show the point."""
+Copy every quote exactly, character by character, from one continuous passage. \
+Keep Markdown marks such as ` and * where they are. Do not translate, fix, shorten \
+or join passages, and do not add quotation marks. Prefer one line that is enough to show the point."""
 
 _JUDGEMENT_PROMPT = """\
 You help people understand agent skills before they install them. You receive, as \
@@ -201,7 +201,10 @@ promised task needs it. The same action can fit one skill and not another: calli
 api.github.com fits a skill that manages GitHub issues and does not fit a skill \
 that formats text. Look at the exact address, command, file or secret in the \
 evidence, not only at the type of action. An action that is common in software but \
-not needed for the promise does not fit. If the promise is vague, or the evidence \
+not needed for the promise does not fit. Local steps that only look at the \
+user's own work to prepare or check the promised task do fit, such as listing \
+the files of a folder before changing them. This never covers network access, secrets or sending \
+anything away. If the promise is vague, or the evidence \
 is not enough to tell, it does not fit. Actions of type download_and_execute, \
 send_secrets and hide_from_user never fit.
 
