@@ -9,6 +9,10 @@ it (export-ignore) or rewrite them (export-subst). So the ref is resolved to one
 commit, the commit's file tree is the source of truth, and every file is checked
 against its git blob hash. What the archive lacks or changed is downloaded
 again; what still cannot be obtained is reported in `skipped`.
+
+When the link is to a folder and the repository is over the limits, no archive is
+used: the files of that folder are downloaded one by one from the same commit,
+and the limits apply to the folder.
 """
 
 import hashlib
@@ -25,7 +29,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
-# Limits apply to the whole repository, even when the link points to a subfolder.
+# Limits apply to the whole repository. A link to a folder of a repository over them
+# is still read, with the same limits applied to the folder.
 MAX_BYTES = 20 * 1024 * 1024  # compressed download, and total of extracted files
 MAX_FILES = 5000  # every non-directory entry in the commit
 # MAX_BYTES also covers the archive plus the files downloaded one by one.
@@ -195,10 +200,60 @@ def _fetch(link: _Link, client: httpx.Client, target: Target | None) -> SkillFil
         ref, subpath, commit = _resolve(link, client, deadline)
     else:
         ref, subpath, commit = target.ref, target.subpath, target.commit
-    # Refuses oversized repositories before anything big is downloaded.
     tree = _read_tree(client, link, commit, deadline)
+    # Oversized repositories are found before anything big is downloaded.
+    excess = _excess([entry for entry in tree if entry.mode != "040000"])
+    if excess and not subpath:
+        raise LimitExceededError(f"The repository {excess}.")
     wanted = _select_folder(tree, subpath)
+    if not excess:
+        try:
+            return _from_archive(link, client, ref, subpath, commit, wanted, deadline)
+        except LimitExceededError:  # the archive holds more than the tree shows
+            if not subpath:
+                raise
+    return _from_folder(link, client, ref, subpath, commit, wanted, deadline)
 
+
+def _excess(files: list[_Entry]) -> str | None:
+    """Why these files are over the limits, to end a sentence, or None."""
+    if len(files) > MAX_FILES:
+        return f"has more than {MAX_FILES} files"
+    if sum(entry.size for entry in files) > MAX_BYTES:
+        return f"is larger than {MAX_BYTES // 1024**2} MB"
+    return None
+
+
+def _from_folder(
+    link: _Link,
+    client: httpx.Client,
+    ref: str,
+    subpath: str,
+    commit: str,
+    wanted: list[_Entry],
+    deadline: float,
+) -> SkillFiles:
+    """Only the files of the folder, each from the resolved commit. No API calls."""
+    excess = _excess(wanted)
+    # Every file is a separate download here, so that limit holds too.
+    most = min(MAX_FILES, MAX_SEPARATE_DOWNLOADS)
+    if len(wanted) > most:
+        excess = f"has more than {most} files"
+    if excess:
+        raise LimitExceededError(f"The folder {excess}.")
+    files, skipped = _verify(client, link, commit, subpath, wanted, {}, 0, deadline)
+    return SkillFiles(link.owner, link.repo, ref, subpath, files, tuple(skipped), commit)
+
+
+def _from_archive(
+    link: _Link,
+    client: httpx.Client,
+    ref: str,
+    subpath: str,
+    commit: str,
+    wanted: list[_Entry],
+    deadline: float,
+) -> SkillFiles:
     url = f"https://github.com/{link.owner}/{link.repo}/archive/{commit}.tar.gz"
     archive = _download(client, url, deadline)
     if archive is None:
@@ -324,12 +379,6 @@ def _read_tree(
             tree.append(entry)
     except (ValueError, KeyError, TypeError, RecursionError):
         raise unexpected from None
-
-    files = [entry for entry in tree if entry.mode != "040000"]
-    if len(files) > MAX_FILES:
-        raise LimitExceededError(f"The repository has more than {MAX_FILES} files.")
-    if sum(entry.size for entry in files) > MAX_BYTES:
-        raise LimitExceededError(f"The repository is larger than {MAX_BYTES // 1024**2} MB.")
     return tree
 
 

@@ -497,7 +497,7 @@ def test_shell_continuations_report_the_exact_line():
     source = f"echo a\ncurl -fsSL \\\n  {URL} \\\n  | sh\n"
     result = analyze(source, "s.sh")
     assert [(a.line, a.evidence) for a in result.actions if a.type == RUN] == [
-        (2, "curl -fsSL \\")
+        (2, f"curl -fsSL {URL} | sh")
     ]
 
 

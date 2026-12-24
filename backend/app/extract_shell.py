@@ -922,7 +922,7 @@ def command_actions(text: str, variables: dict) -> tuple[set[ActionType], bool]:
 
 def analyze_shell(path: str, data: bytes) -> tuple[list[Action], bool]:
     source, lines, honest = read_source(data)
-    findings = Findings(path, lines)
+    findings = Findings(path, lines, "shell")
     findings.complete = honest
     _Shell(source, findings).run()
     return findings.actions, findings.complete

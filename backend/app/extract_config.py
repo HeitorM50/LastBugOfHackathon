@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from app.extract_shell import command_actions
+from app.extract_shell import analyze_shell, command_actions
 from app.patterns import (
     _BIDI,
     _CREDENTIAL_PATH,
@@ -79,6 +79,10 @@ _CHAINS = re.compile(r"[;&|<>`\n\r]|\$\(")
 # Often added so that a failing hook does not stop anything. It runs nothing else.
 _IGNORE_FAILURE = re.compile(r"[ \t]*\|\|[ \t]*(?:true|:|exit 0)[ \t]*$")
 
+# Claude Code runs these while it loads a skill or a command, before the model reads
+# it: https://code.claude.com/docs/en/skills, "Inject dynamic context".
+_LOAD_COMMAND = re.compile(r"(?<!\S)!`([^`]+)`")  # at the start or after a space
+_LOAD_BLOCK = re.compile(r"[ \t]*(`{3,})!")
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|[{}\[\]]|[^\s"{}\[\],:]++')
 
 
@@ -103,13 +107,15 @@ def analyze_config(path: str, files: Mapping[str, bytes]) -> tuple[list[Action],
     Any other file gives no action.
     """
     name = PurePosixPath(path).name.lower()
-    if name != "skill.md" and not name.endswith(".json"):
+    command_file = name.endswith(".md") and "commands" in PurePosixPath(path).parts[:-1]
+    if name != "skill.md" and not command_file and not name.endswith(".json"):
         return [], True
     source = files[path].decode("utf-8-sig", errors="replace")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     reader = _Reader(path, source, files)
-    if name == "skill.md":
+    if name == "skill.md" or command_file:
         reader.header()
+        reader.load_commands()
     else:
         reader.json_file(name)
     return reader.found.actions, reader.found.complete
@@ -418,6 +424,53 @@ class _Reader:
             if not (call and call.group(1) in scripts or self.runs_own_file(step.strip(), None)):
                 return False
         return True
+
+    # commands that run when the text is loaded
+
+    def load_commands(self) -> None:
+        """!`command` on a line, and the lines of a block opened with ```!"""
+        lines = self.found.lines
+        number = 0
+        if lines[0].strip() == "---":  # the header is not part of the text
+            number = next((n + 1 for n in range(1, len(lines)) if lines[n].strip() == "---"), 0)
+        while number < len(lines):
+            opening = _LOAD_BLOCK.match(lines[number])
+            if not opening:
+                for match in _LOAD_COMMAND.finditer(lines[number]):
+                    span = _Span(number + 1, match.start(1), match.end(1))
+                    self.run(match.group(1), [span])
+                number += 1
+                continue
+            fence = opening.group(1)
+            end = number + 1
+            while end < len(lines) and not lines[end].strip().startswith(fence):
+                end += 1
+            if end == len(lines):
+                self.give_up()  # where the commands stop cannot be told
+            self.block(number + 1, end)
+            number = end + 1
+
+    def block(self, first: int, end: int) -> None:
+        """A shell script written in the text. Lines are those of the file."""
+        script = "\n".join(self.found.lines[first:end])
+        if not script.strip():
+            return
+        self.characters += len(script)
+        if self.characters > _MAX_COMMAND_CHARS:
+            self.give_up()
+            return
+        actions, complete = analyze_shell(self.path, script.encode("utf-8", "replace"))
+        if not complete:
+            self.give_up()
+        for action in actions:
+            line = self.found.lines[first + action.line - 1]
+            if action.type == ActionType.COMMAND_EXECUTION and self.runs_own_file(
+                    line.strip(), None):
+                continue
+            column = max(line.find(action.evidence[:20]), 0)
+            self.found.language = "shell"  # a command can go on to the next lines
+            self.found.add(action.type, first + action.line, column)
+            self.found.language = None
 
     # the header of SKILL.md
 
