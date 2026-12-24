@@ -362,6 +362,14 @@ details[open] .open-text {
 [data-lit] > .inside,
 [data-lit] > .half {
   opacity: 0;
+  animation: covered 420ms;
+}
+/* Until the wall has faded in over them, so nothing in the cut shows through. */
+@keyframes covered {
+  from,
+  to {
+    opacity: 1;
+  }
 }
 [data-held],
 [data-held] * {
