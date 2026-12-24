@@ -33,12 +33,18 @@ def setup(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
     monkeypatch.setenv("GEMINI_MODELS", "first,second")
     monkeypatch.setattr(ai, "_resting", {})
+    monkeypatch.setattr(ai, "_spent", {})
+    monkeypatch.setattr(ai, "BUSY_SECONDS", 0.01)
 
 
 @pytest.fixture
 def clock(monkeypatch):
     fake = SimpleNamespace(now=1000.0)
-    monkeypatch.setattr(ai, "time", SimpleNamespace(monotonic=lambda: fake.now))
+
+    def sleep(seconds):
+        fake.now += seconds
+
+    monkeypatch.setattr(ai, "time", SimpleNamespace(monotonic=lambda: fake.now, sleep=sleep))
     return fake
 
 
@@ -472,11 +478,53 @@ def test_other_failures_do_not_rest_the_model(clock):
 
 
 def test_resting_models_are_still_the_last_resort(clock):
-    gemini = Gemini(first=httpx.Response(429), second=httpx.Response(429))
+    gemini = Gemini(first=httpx.ReadTimeout("slow"), second=httpx.ReadTimeout("slow"))
     with pytest.raises(AIError):
         read_skill({"SKILL.md": SKILL}, client=gemini.client)
     gemini.models["first"] = answer(READING)
     assert read_skill({"SKILL.md": SKILL}, client=gemini.client).model == "first"
+
+
+def no_quota(delay):
+    details = [{"@type": "QuotaFailure"}, {"@type": "RetryInfo", "retryDelay": delay}]
+    return httpx.Response(429, json={"error": {"details": details}})
+
+
+def test_a_limit_per_minute_is_waited_for(clock):
+    replies = [no_quota("30s"), answer(READING)]
+    gemini = Gemini(first=no_quota("8000s"), second=lambda _: replies.pop(0))
+    start = clock.now
+    assert read_skill({"SKILL.md": SKILL}, client=gemini.client).model == "second"
+    assert gemini.called == ["first", "second", "second"]
+    assert clock.now - start == 31
+
+
+def test_a_limit_per_day_is_not_waited_for_nor_asked_again(clock):
+    gemini = Gemini(first=no_quota("3000s"), second=no_quota("3000s"))
+    start = clock.now
+    for _ in range(3):
+        with pytest.raises(AIError, match="request limit reached"):
+            read_skill({"SKILL.md": SKILL}, client=gemini.client)
+    assert (gemini.called, clock.now) == (["first", "second"], start)
+    clock.now += 3002
+    gemini.models["first"] = answer(READING)
+    assert read_skill({"SKILL.md": SKILL}, client=gemini.client).model == "first"
+
+
+@pytest.mark.parametrize("delay", ["9999999s", "soon", "-5s", None, 7])
+def test_a_strange_delay_never_turns_a_model_off(clock, delay):
+    gemini = Gemini(first=no_quota(delay), second=answer(READING))
+    read_skill({"SKILL.md": SKILL}, client=gemini.client)
+    clock.now += 3601
+    gemini.models["first"] = answer(READING)
+    assert read_skill({"SKILL.md": SKILL}, client=gemini.client).model == "first"
+
+
+def test_an_overloaded_model_is_asked_again_a_few_times(clock):
+    gemini = Gemini(first=httpx.Response(503), second=httpx.Response(500))
+    with pytest.raises(AIError, match="overloaded"):
+        read_skill({"SKILL.md": SKILL}, client=gemini.client)
+    assert gemini.called == ["first", "second"] + ["first"] * (ai.MAX_TURNS - 1)
 
 
 def test_the_whole_call_has_a_deadline(clock, monkeypatch):
