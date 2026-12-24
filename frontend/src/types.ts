@@ -31,4 +31,5 @@ export interface AnalyzeResponse {
   verdict: Verdict;
   actions: Action[];
   unchecked_files: string[];
+  ai_ran: boolean; // false: only the rules ran, and no action was judged
 }

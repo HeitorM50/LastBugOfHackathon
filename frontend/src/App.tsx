@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { wakeServer } from "./analyze";
 import { CutStage, type CutHandle } from "./components/CutStage";
 import { EXAMPLES_ID, HomeRest, homeView } from "./components/Home";
 import {
@@ -7,7 +8,7 @@ import {
   reportView,
   waitingView,
 } from "./components/Report";
-import { examplesHref, inputHref, parseRoute, useHash } from "./route";
+import { examplesHref, inputHref, useHash } from "./route";
 import { sceneTitle, useScene, type Scene } from "./scene";
 import { useDemo } from "./useDemo";
 
@@ -24,7 +25,7 @@ const sameScreen = (a: Scene, b: Scene) =>
 
 export function App() {
   const hash = useHash();
-  const { scene, retry, choose } = useScene(parseRoute(hash));
+  const { scene, reading, retry, choose } = useScene(hash);
   const [shown, setShown] = useState<Scene>(scene);
   const cut = useRef<CutHandle>(null);
   const latest = useRef(scene);
@@ -72,13 +73,18 @@ export function App() {
     if (atHome && hash === examplesHref) goToExamples();
   }, [atHome, hash]);
 
+  // A free server sleeps. Start it while the visitor looks for a link.
+  useEffect(() => {
+    if (atHome) wakeServer();
+  }, [atHome]);
+
   const demo = useDemo(cut, atHome, hash !== examplesHref);
 
   const view =
     shown.kind === "home"
       ? homeView(demo)
       : shown.kind === "waiting"
-        ? waitingView(shown)
+        ? waitingView(shown, reading)
         : shown.kind === "failed"
           ? failedView(shown, () => {
               setNavigated(true);

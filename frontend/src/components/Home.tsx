@@ -3,14 +3,14 @@ import { CLOSING, HOME, SHAPES } from "../cut/shapes";
 import { EXAMPLES } from "../examples";
 import { parseSkillLink } from "../link";
 import { revealHidden, VERDICTS } from "../report";
-import { reportHref } from "../route";
+import { exampleHref, reportHref } from "../route";
 import { DEMO_BUTTON } from "../useDemo";
 import { StaticCut } from "./StaticCut";
 import type { View } from "./view";
 
 export const EXAMPLES_ID = "examples";
 const LINK_ID = "link";
-const shown = EXAMPLES[0]!.report;
+const shown = EXAMPLES[0]!;
 const line = shown.actions[0]!;
 
 interface Example {
@@ -117,7 +117,7 @@ function LinkForm({ example }: { example: Example }) {
             {example.showing ? "Hide" : "Show"}
           </button>
           <a
-            href={reportHref(EXAMPLES[0]!.link)}
+            href={exampleHref(shown.skill)}
             aria-label="Full report of the made-up example"
           >
             Full report
@@ -168,14 +168,14 @@ export function HomeRest() {
           </p>
         </div>
         <ul>
-          {EXAMPLES.map(({ link, report }) => {
+          {EXAMPLES.map((report) => {
             const { title, meaning, nextStep } = VERDICTS[report.verdict];
             const line = report.actions[0];
             const unread = report.unchecked_files[0];
             return (
-              <li key={link} data-tone={report.verdict}>
+              <li key={report.skill} data-tone={report.verdict}>
                 {/* eslint-disable-next-line jsx-a11y/control-has-associated-label -- the title, the meaning and the name below are its text */}
-                <a href={reportHref(link)}>
+                <a href={exampleHref(report.skill)}>
                   <StaticCut shape={SHAPES[report.verdict]}>
                     <code aria-hidden="true">
                       {report.verdict === "could_not_verify" && unread

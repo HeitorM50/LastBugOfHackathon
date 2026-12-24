@@ -7,12 +7,6 @@ interface FailureCopy {
 }
 
 export const FAILURES: Record<FailureKind, FailureCopy> = {
-  not_connected: {
-    title: "Live analysis isn't connected yet",
-    message:
-      "The link looks right, but this version can't read it. Only the examples work for now.",
-    retry: false,
-  },
   invalid_link: {
     title: "This link can't be checked",
     message:
@@ -39,7 +33,18 @@ export const FAILURES: Record<FailureKind, FailureCopy> = {
   },
   network: {
     title: "The connection failed",
-    message: "SkillGap couldn't finish reading the skill. Try again.",
+    message: "SkillGap couldn't read the skill from GitHub. Try again.",
+    retry: true,
+  },
+  busy: {
+    title: "SkillGap is busy",
+    message: "It is checking other skills right now. Try again in a minute.",
+    retry: true,
+  },
+  unreachable: {
+    title: "SkillGap's server did not answer",
+    message:
+      "This says nothing about the skill. Try again in a minute. The examples work without it.",
     retry: true,
   },
   failed: {

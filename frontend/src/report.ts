@@ -60,7 +60,9 @@ export function sentence(text: string): string {
 export function fitLabel(action: Action): string {
   if (action.fits_promise === false) return "Does not fit the promise";
   if (SERIOUS.has(action.type)) return "Serious, whatever the promise says";
-  return action.fits_promise ? "Fits the promise" : "Not judged yet";
+  return action.fits_promise
+    ? "Fits the promise"
+    : "Not compared with the promise";
 }
 
 /** What the cut shows: one action, or the files nobody could read. */
@@ -76,6 +78,30 @@ export function firstPick(report: AnalyzeResponse): Choice {
   }
   const cause = causeOf(report);
   return cause ? report.actions.indexOf(cause) : 0;
+}
+
+/**
+ * Without the AI there is only half a check: what the files do, and nobody to
+ * compare it with the promise. That says nothing bad about the skill, so there
+ * is no advice against it. A serious action still decides the verdict alone.
+ */
+export const PARTIAL = {
+  notice:
+    "Partial check: the AI was not available. Try again later for a full one.",
+  nextStep: "Try again later",
+  detail:
+    "This is only a partial check. Until there is a full one, we can't tell you if the skill does what it says.",
+  noPromise: "Not read this time",
+};
+
+export function adviceFor({
+  verdict,
+  ai_ran,
+}: Pick<AnalyzeResponse, "verdict" | "ai_ran">): {
+  nextStep: string;
+  detail: string;
+} {
+  return ai_ran || verdict !== "could_not_verify" ? VERDICTS[verdict] : PARTIAL;
 }
 
 /** The action behind the verdict, if there is one. */
@@ -95,8 +121,15 @@ export function explainVerdict({
   verdict,
   actions,
   unchecked_files: unchecked,
+  ai_ran,
 }: AnalyzeResponse): string {
   if (verdict === "could_not_verify") {
+    if (!ai_ran) {
+      const looked =
+        "SkillGap looked for actions in the files, but nothing compared them with the promise.";
+      if (unchecked.length === 0) return looked;
+      return `${looked} ${unchecked.length === 1 ? "1 file" : `${unchecked.length} files`} could not be checked.`;
+    }
     if (unchecked.length === 0)
       return "Part of this skill could not be checked.";
     return unchecked.length === 1
