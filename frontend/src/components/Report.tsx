@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { READING, SHAPES, UNREAD } from "../cut/shapes";
-import { FAILURES } from "../failures";
+import { FAILURES, LINK_TO_FOLDER } from "../failures";
+import { isWholeRepository } from "../link";
 import {
   ACTION_LABELS,
   adviceFor,
@@ -125,6 +126,9 @@ export function failedView(scene: Of<"failed">, retry: () => void): View {
           <strong aria-hidden="true">{title}</strong>
         </p>
         <p>{revealHidden(scene.message || message)}</p>
+        {scene.failure === "too_large" && isWholeRepository(scene.link) && (
+          <p>{LINK_TO_FOLDER}</p>
+        )}
       </>
     ),
     rest: (

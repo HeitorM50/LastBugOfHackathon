@@ -22,7 +22,7 @@ import { SHAPES } from "./cut/shapes";
 import { parseReport } from "./contract";
 import { createDemo, markSeen, START_MS, STAY_MS, wasSeen } from "./demo";
 import { EXAMPLES, findExample } from "./examples";
-import { FAILURES } from "./failures";
+import { FAILURES, LINK_TO_FOLDER } from "./failures";
 import { parseSkillLink, skillName } from "./link";
 import {
   causeOf,
@@ -203,6 +203,38 @@ describe("failedView", () => {
   it("has its own words when there is no message", () => {
     expect(page("")).toContain(FAILURES.not_found.message.slice(0, 20));
     expect(page()).toContain(FAILURES.not_found.message.slice(0, 20));
+  });
+});
+
+describe("a link that is too big", () => {
+  const page = (link: string, message?: string) =>
+    renderToStaticMarkup(
+      <>
+        {
+          failedView(
+            { kind: "failed", link, failure: "too_large", message },
+            () => {},
+          ).content
+        }
+      </>,
+    );
+
+  it("suggests the folder of the skill, even with a message of the server", () => {
+    const message = "The repository has more than 5000 files.";
+    for (const link of [
+      "https://github.com/o/r",
+      "https://github.com/o/r/tree/main",
+    ]) {
+      expect(page(link)).toContain(LINK_TO_FOLDER);
+      expect(page(link, message)).toContain(message);
+      expect(page(link, message)).toContain(LINK_TO_FOLDER);
+    }
+  });
+
+  it("does not suggest it when the link is already a folder", () => {
+    const link = "https://github.com/o/r/tree/main/skills/a";
+    expect(page(link)).toContain(FAILURES.too_large.message);
+    expect(page(link)).not.toContain(LINK_TO_FOLDER);
   });
 });
 
