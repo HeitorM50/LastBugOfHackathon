@@ -133,7 +133,8 @@ export function CutStage({
         data-half="down"
         role="slider"
         tabIndex={0}
-        aria-label="Pull the cut open or shut"
+        aria-label="Open or shut the white band"
+        title="Drag to open the white band. Click to shut it."
         aria-orientation="vertical"
         aria-valuemin={0}
         aria-valuemax={100}
@@ -143,7 +144,7 @@ export function CutStage({
           <svg viewBox="0 0 24 12" width="24" height="12" aria-hidden="true">
             <path d="M3 2l9 7 9-7" />
           </svg>
-          <em aria-hidden="true">Pull</em>
+          <em aria-hidden="true">Drag</em>
         </span>
       </div>
     </div>

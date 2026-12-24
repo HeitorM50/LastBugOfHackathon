@@ -94,6 +94,10 @@ export function waitingText(reading: boolean, seconds: number): string {
   return steps.findLast(([from]) => seconds >= from)?.[1] ?? START;
 }
 
+/** 75 seconds is "1:15". */
+export const clock = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
 function WaitingText({ reading }: { reading: boolean }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -105,9 +109,15 @@ function WaitingText({ reading }: { reading: boolean }) {
     return () => clearInterval(timer);
   }, []);
   return (
-    <p className="big" role="status">
-      {waitingText(reading, seconds)}
-    </p>
+    <>
+      <p className="big" role="status">
+        {waitingText(reading, seconds)}
+      </p>
+      {/* Proof that the page is alive. Not read aloud every second. */}
+      <p className="elapsed" aria-hidden="true">
+        {clock(seconds)}
+      </p>
+    </>
   );
 }
 
@@ -416,7 +426,7 @@ function Findings({
             : `${count} ${count === 1 ? "action" : "actions"} found`}
         </h2>
         {count + (files.length > 0 ? 1 : 0) > 1 && (
-          <p>Choose one to see its line in the cut.</p>
+          <p>Choose one to see its line of code in the white band.</p>
         )}
       </div>
       {count + files.length > 0 && (
