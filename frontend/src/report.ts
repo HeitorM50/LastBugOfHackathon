@@ -30,8 +30,10 @@ export const VERDICTS: Record<Verdict, VerdictCopy> = {
   could_not_verify: {
     title: "Could not verify",
     nextStep: "Treat as a risk",
-    detail: "Part of this skill is unread, so don't assume it is fine.",
-    meaning: "Some files could not be read, so we can't tell you what they do.",
+    detail:
+      "We could not check everything in this skill. That is not an accusation: there may be a good reason. Look at the unchecked part, or ask the author, before you install it.",
+    meaning:
+      "We could not check everything, such as a program or code nobody can read. It doesn't mean that the skill is bad.",
   },
 };
 

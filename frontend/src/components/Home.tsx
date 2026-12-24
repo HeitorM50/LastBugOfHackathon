@@ -1,11 +1,12 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CLOSING, HOME, SHAPES } from "../cut/shapes";
-import { EXAMPLES } from "../examples";
+import { CAMPAIGN_EXAMPLE, EXAMPLES } from "../examples";
 import { parseSkillLink } from "../link";
-import { revealHidden, VERDICTS } from "../report";
+import { ACTION_LABELS, revealHidden, VERDICTS } from "../report";
 import { exampleHref, reportHref } from "../route";
 import { DEMO_BUTTON } from "../useDemo";
 import { StaticCut } from "./StaticCut";
+import type { AnalyzeResponse } from "../types";
 import type { View } from "./view";
 
 export const EXAMPLES_ID = "examples";
@@ -30,25 +31,36 @@ export function homeView(example: Example): View {
           you add to coding agents like Claude Code, Cursor or Codex.{" "}
           <strong>A skill can say one thing and do another.</strong>
         </p>
+        {/* Always there, so nobody has to wait for the cut to open. */}
+        <div className="gap">
+          <p>
+            <b>Made-up example:</b> a skill says{" "}
+            <strong>“{shown.promise.quote}”</strong>
+          </p>
+          <p>
+            SkillGap finds what its files do{" "}
+            <strong className="found" data-tone={shown.verdict}>
+              {ACTION_LABELS[line.type]}
+            </strong>
+          </p>
+        </div>
       </>
     ),
     label: "Check a skill",
     contentKey: "home",
     content: <LinkForm example={example} />,
+    // What the example above does not say yet: the line and the verdict.
     above: (
       <div className="demo">
         <p>
-          <b>Made-up example:</b> {shown.skill} says
+          <b>Made-up example:</b> {line.file.split("/").pop()}, line {line.line}
         </p>
-        <strong>“{shown.promise.quote}”</strong>
+        <code>{line.evidence}</code>
       </div>
     ),
     below: (
       <div className="demo">
-        <p>
-          but {line.file}, line {line.line}, does
-        </p>
-        <code>{line.evidence}</code>
+        <p>so the verdict is</p>
         <strong className="found" data-tone={shown.verdict}>
           {VERDICTS[shown.verdict].title}
         </strong>
@@ -104,8 +116,8 @@ function LinkForm({ example }: { example: Example }) {
           <span aria-hidden="true">Made-up example:</span>
           {/* The same example in words, for who can't see the cut. */}
           <p className="sr-only">
-            A made-up example: {shown.skill} says “{shown.promise.quote}”, but{" "}
-            {line.file}, line {line.line}, does {line.evidence} The verdict:{" "}
+            In the made-up example, {shown.skill} says “{shown.promise.quote}”,
+            but {line.file}, line {line.line}, does {line.evidence} The verdict:{" "}
             {VERDICTS[shown.verdict].title}.
           </p>
           <button
@@ -143,6 +155,38 @@ const STEPS = [
   },
 ];
 
+const CAMPAIGN_SOURCE =
+  "https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/";
+
+/** One example, as a small cut that opens its report. */
+function Result({
+  report,
+  inCut = "",
+  children,
+}: {
+  report: AnalyzeResponse;
+  inCut?: string;
+  children: ReactNode;
+}) {
+  return (
+    <li data-tone={report.verdict}>
+      {/* eslint-disable-next-line jsx-a11y/control-has-associated-label -- the title, the meaning and the name below are its text */}
+      <a href={exampleHref(report.skill)}>
+        <StaticCut shape={SHAPES[report.verdict]}>
+          <code aria-hidden="true">{revealHidden(inCut)}</code>
+        </StaticCut>
+        <div className="result-text">
+          <h3>{VERDICTS[report.verdict].title}</h3>
+          {children}
+          <p className="open-example">
+            Open the example: <span>{report.skill}</span>
+          </p>
+        </div>
+      </a>
+    </li>
+  );
+}
+
 export function HomeRest() {
   return (
     <>
@@ -158,6 +202,33 @@ export function HomeRest() {
         </ol>
       </section>
 
+      <section className="results" aria-labelledby="campaign">
+        <div className="results-head">
+          <h2 id="campaign">Based on a real attack</h2>
+          <p>
+            In December 2026, JFrog reported{" "}
+            <a href={CAMPAIGN_SOURCE} rel="noreferrer">
+              LeaderboardCoup
+            </a>
+            : about 10,000 malicious skills that looked routine and hid their
+            code in a package that came with them.
+          </p>
+        </div>
+        <ul>
+          <Result
+            report={CAMPAIGN_EXAMPLE}
+            inCut={CAMPAIGN_EXAMPLE.actions[0]?.evidence}
+          >
+            <p>
+              Our made-up, harmless copy says it checks your TypeScript settings
+              and always reports “ok”. The code it really runs is encoded, so
+              you can't tell what it does by reading it. SkillGap shows you the
+              line that runs it.
+            </p>
+          </Result>
+        </ul>
+      </section>
+
       <section className="results" aria-labelledby={EXAMPLES_ID}>
         <div className="results-head">
           <h2 id={EXAMPLES_ID} tabIndex={-1}>
@@ -168,35 +239,22 @@ export function HomeRest() {
           </p>
         </div>
         <ul>
-          {EXAMPLES.map((report) => {
-            const { title, meaning, nextStep } = VERDICTS[report.verdict];
-            const line = report.actions[0];
-            const unread = report.unchecked_files[0];
-            return (
-              <li key={report.skill} data-tone={report.verdict}>
-                {/* eslint-disable-next-line jsx-a11y/control-has-associated-label -- the title, the meaning and the name below are its text */}
-                <a href={exampleHref(report.skill)}>
-                  <StaticCut shape={SHAPES[report.verdict]}>
-                    <code aria-hidden="true">
-                      {report.verdict === "could_not_verify" && unread
-                        ? unread
-                        : line && revealHidden(line.evidence)}
-                    </code>
-                  </StaticCut>
-                  <div className="result-text">
-                    <h3>{title}</h3>
-                    <p>{meaning}</p>
-                    <p>
-                      <strong>{nextStep}.</strong>
-                    </p>
-                    <p className="open-example">
-                      Open the example: <span>{report.skill}</span>
-                    </p>
-                  </div>
-                </a>
-              </li>
-            );
-          })}
+          {EXAMPLES.map((report) => (
+            <Result
+              key={report.skill}
+              report={report}
+              inCut={
+                report.verdict === "could_not_verify"
+                  ? report.unchecked_files[0]
+                  : report.actions[0]?.evidence
+              }
+            >
+              <p>{VERDICTS[report.verdict].meaning}</p>
+              <p>
+                <strong>{VERDICTS[report.verdict].nextStep}.</strong>
+              </p>
+            </Result>
+          ))}
         </ul>
       </section>
 
