@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { analyze, AnalyzeError } from "./analyze";
+import { homeView } from "./components/Home";
 import { ReportRest, reportView } from "./components/Report";
 import {
   advance,
@@ -9,10 +10,12 @@ import {
   resist,
   settle,
   shut,
+  slamFrom,
   type Goal,
   type Opening,
 } from "./cut/motion";
 import { SHAPES } from "./cut/shapes";
+import { createDemo, markSeen, START_MS, STAY_MS, wasSeen } from "./demo";
 import { EXAMPLES } from "./examples";
 import { FAILURES } from "./failures";
 import { parseSkillLink, skillName } from "./link";
@@ -351,5 +354,114 @@ describe("the cut", () => {
       } as const;
       expect(run(shut(), goal, fps).opening.lead).toBe(100);
     }
+  });
+
+  it("shuts quickly even when it was just starting to open", () => {
+    for (const fps of [20, 60, 144]) {
+      for (const [lead, leadSpeed] of [
+        [1.2, 400],
+        [30, 900],
+        [100, 0],
+      ] as const) {
+        const start = { lead, leadSpeed, trail: 0, trailSpeed: 0 };
+        const slam = slamFrom(start, 0.4);
+        expect(run(slam.opening, slam.goal, fps).seconds).toBeLessThan(0.8);
+      }
+    }
+  });
+});
+
+describe("the example on the home page", () => {
+  const setup = () => {
+    const log: string[] = [];
+    const demo = createDemo(
+      { widen: () => log.push("widen"), open: () => log.push("open") },
+      (showing) => log.push(showing ? "showing" : "hidden"),
+      () => log.push("seen"),
+    );
+    return { log, demo };
+  };
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("opens by itself, stays long enough to read, and goes back", () => {
+    const { log, demo } = setup();
+    demo.schedule();
+    vi.advanceTimersByTime(START_MS - 1);
+    expect(log).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(log).toEqual(["seen", "showing", "widen"]);
+    vi.advanceTimersByTime(STAY_MS - 1);
+    expect(log).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(log.slice(3)).toEqual(["hidden", "open"]);
+    vi.advanceTimersByTime(60_000);
+    expect(log).toHaveLength(5);
+  });
+
+  it("ends at once when someone does something", () => {
+    const { log, demo } = setup();
+    demo.show();
+    expect(demo.interrupt()).toBe(true);
+    expect(log.slice(3)).toEqual(["hidden", "open"]);
+    expect(demo.interrupt()).toBe(false);
+    vi.advanceTimersByTime(60_000);
+    expect(log).toHaveLength(5);
+  });
+
+  it("does not start over someone who is already busy", () => {
+    const { log, demo } = setup();
+    demo.schedule();
+    vi.advanceTimersByTime(300);
+    demo.interrupt();
+    vi.advanceTimersByTime(60_000);
+    expect(log).toEqual(["seen"]);
+  });
+
+  it("does not run while the tab is hidden", () => {
+    const { log, demo } = setup();
+    demo.pause(); // opened in a background tab
+    demo.schedule();
+    vi.advanceTimersByTime(60_000);
+    expect(log).toEqual([]);
+    demo.resume();
+    vi.advanceTimersByTime(START_MS + 1000);
+    demo.pause();
+    vi.advanceTimersByTime(60_000);
+    expect(log).not.toContain("hidden");
+    demo.resume();
+    vi.advanceTimersByTime(STAY_MS - 1001);
+    expect(log).not.toContain("hidden");
+    vi.advanceTimersByTime(1);
+    expect(log).toContain("hidden");
+  });
+
+  it("stays, without moving, when motion is reduced", () => {
+    const { log, demo } = setup();
+    demo.show(true);
+    vi.advanceTimersByTime(60_000);
+    demo.interrupt();
+    expect(log).not.toContain("hidden");
+    demo.hide();
+    expect(log.at(-1)).toBe("open");
+  });
+
+  it("is remembered for the visit", () => {
+    expect(wasSeen()).toBe(false);
+    markSeen();
+    expect(wasSeen()).toBe(true);
+  });
+
+  it("is marked as made up, on screen and for screen readers", () => {
+    const view = homeView({ showing: false, toggle: () => {} });
+    const above = renderToStaticMarkup(<>{view.above}</>);
+    const below = renderToStaticMarkup(<>{view.below}</>);
+    const form = renderToStaticMarkup(<>{view.content}</>);
+    expect(above).toContain("Made-up example");
+    expect(below).toContain("scripts/doctor.mjs, line 8");
+    expect(below).toContain("Contradicts the promise");
+    expect(form).toContain("A made-up example: markdown-kit says");
+    expect(form).toContain('aria-label="Show the made-up example"');
   });
 });

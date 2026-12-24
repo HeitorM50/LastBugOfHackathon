@@ -33,7 +33,8 @@ uniform sampler2D uEdge; // distance to the outline, positive inside
 
 out vec4 color;
 
-const float BEVEL = 7.0;
+// Narrow letters get a narrow bevel, or there would be no face left.
+float bevel() { return clamp(uSize.x / 205.0, 2.4, 7.0); }
 
 float hash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -100,7 +101,7 @@ vec3 front(vec2 p, bool up) {
     edge(p + vec2(e, 0.0), up) - edge(p - vec2(e, 0.0), up),
     edge(p + vec2(0.0, e), up) - edge(p - vec2(0.0, e), up));
   vec2 out_ = length(grad) > 0.01 ? -normalize(grad) : vec2(0.0);
-  float rim = (1.0 - smoothstep(BEVEL * 0.55, BEVEL, d)) * smoothstep(-0.4, 0.8, d);
+  float rim = (1.0 - smoothstep(bevel() * 0.55, bevel(), d)) * smoothstep(-0.4, 0.8, d);
   float facing = dot(out_, dir);
   float sheen = bell((p.x - uLight + (up ? -1.0 : 1.0) * away * 0.5) / 210.0);
   vec3 lacquer = uInk
@@ -112,10 +113,10 @@ vec3 front(vec2 p, bool up) {
 
   if (!up && uHatch > 0.0) {
     // Not read: only an outline and stripes.
-    float period = max(9.0, uSize.x / 96.0);
+    float period = max(7.0, uSize.x / 96.0);
     float wave = abs(fract((p.x + p.y) / period) - 0.5) * period;
     float line = clamp((wave - period * 0.24) * uScale + 0.5, 0.0, 1.0);
-    float border = 1.0 - smoothstep(4.0, 4.0 + 1.0 / uScale, d);
+    float border = 1.0 - smoothstep(bevel() * 0.6, bevel() * 0.6 + 1.0 / uScale, d);
     ink *= mix(1.0, max(line, border), uHatch);
   }
 

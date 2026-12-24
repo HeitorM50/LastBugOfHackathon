@@ -475,7 +475,24 @@ form label {
   gap: 2px 24px;
   margin-top: 10px;
 }
-.under-field a {
+.example {
+  display: flex;
+  align-items: baseline;
+  gap: 0 16px;
+  white-space: nowrap;
+}
+.example button {
+  min-width: 3em;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.2em;
+}
+.example button,
+.example a {
   font-weight: 700;
 }
 .wrong {
@@ -567,6 +584,20 @@ pre.size-s {
   font-size: clamp(0.875rem, 1.7vw, 1.625rem);
   font-weight: 500;
   letter-spacing: -0.035em;
+}
+
+.demo b {
+  font-weight: 850;
+}
+.more .demo .found {
+  width: fit-content;
+  margin-top: 6px;
+  padding: 0.06em 0.28em 0.1em;
+  background: var(--tone-plate);
+  color: var(--tone-ink);
+}
+.demo code {
+  margin-top: 2px;
 }
 
 /* Under the word --------------------------------------------------------- */
@@ -905,13 +936,24 @@ pre.size-s {
 
 /* Small screens ----------------------------------------------------------- */
 
+@media (min-width: 761px) {
+  .small-verdict {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 760px) {
   :root {
-    --half: clamp(46px, 11.5svh, 120px);
+    --half: clamp(46px, 13.5svh, 130px);
     font-size: 1rem;
   }
   .scene:not(.scene-home) {
-    --half: clamp(46px, 10svh, 110px);
+    --half: clamp(54px, 11.5svh, 120px);
   }
   header {
     padding-top: 0;
@@ -952,8 +994,9 @@ pre.size-s {
     font-size: 1.125rem;
   }
   .under-field {
-    margin-top: 8px;
-    line-height: 1.3;
+    margin-top: 6px;
+    font-size: 0.9375rem;
+    line-height: 1.4;
   }
   .handle {
     width: 96px;
@@ -970,14 +1013,43 @@ pre.size-s {
   .result-text {
     padding: 4px var(--gutter) 28px;
   }
-  .more p,
-  .more strong,
-  .more code {
+  .more > p,
+  .more > strong {
     display: inline;
     font-size: 1rem;
   }
-  .more p {
+  .more > p {
     margin-right: 0.4em;
+  }
+  .demo p {
+    overflow: hidden;
+    font-size: 0.9375rem;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+  }
+  .demo code {
+    margin-top: 0;
+    font-size: 0.75rem;
+    line-height: 1.3;
+  }
+  .demo strong {
+    font-size: 1.375rem;
+  }
+  .more .demo .found {
+    margin-top: 1px;
+    font-size: 1.125rem;
+  }
+  .skill-name {
+    font-size: 1.375rem;
+    font-stretch: 76%;
+    line-height: 1.1;
+  }
+  .small-verdict {
+    display: block;
+    margin-top: 2px;
+  }
+  .verdict {
+    display: none;
   }
   .more {
     overflow: hidden;

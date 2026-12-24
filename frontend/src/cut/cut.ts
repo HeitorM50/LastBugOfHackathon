@@ -6,6 +6,7 @@ import {
   openingFor,
   resist,
   shut as shutOpening,
+  slamFrom,
   type Goal,
   type Opening,
 } from "./motion";
@@ -19,6 +20,8 @@ export interface Cut {
   shut(quick?: boolean): Promise<void>;
   /** Opens the cut to its content. */
   open(): void;
+  /** Opens it all the way, to show what is above and below the content. */
+  widen(): void;
   /** A small pull that says "this moves". */
   nudge(): void;
   destroy(): void;
@@ -27,7 +30,8 @@ export interface Cut {
 const OPENING: Goal = { kind: "to", at: 0, stiffness: 105, damping: 15.5 };
 const STUCK_MS = 1500;
 const SLOW_FRAME_MS = 30;
-const THINNEST = 0.24; // how flat a half can get, compared to rest
+const THINNEST = 0.14; // how flat a half can get, compared to rest
+const EDGE = 12; // paper left around the texts that a wide cut shows
 
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -82,20 +86,38 @@ export function createCut(stage: HTMLElement): Cut {
   let last = 0;
   let whenShut: (() => void)[] = [];
   let gone = false;
+  // Pressed while it was going back to rest. Without a pull, it still goes.
+  let settling = false;
 
   function measure() {
     width = stage.clientWidth;
     half = upper.offsetHeight;
     const rest = openingFor(content.offsetHeight);
-    const max = rest + half * (1 - THINNEST);
+    // Wide enough for the texts above and below, without flattening the word.
+    const extra = Math.max(
+      ...[...stage.querySelectorAll<HTMLElement>(".more")].map(
+        (more) => more.offsetHeight + EDGE,
+      ),
+      0,
+    );
+    const max = clamp(
+      openingFor(content.offsetHeight + extra * 2),
+      rest + half * 0.6,
+      rest + half * (1 - THINNEST),
+    );
     const wasAtRest = Math.abs(opening.lead - range.rest) < 1;
+    const wasWide = Math.abs(opening.lead - range.max) < 1;
+    const goingWide = goal?.kind === "to" && goal.at === range.max;
     range = { rest, max };
     stageHeight = Math.round(half * 2 + rest * 2);
     stage.style.height = `${stageHeight}px`;
-    if (goal === null && wasAtRest) {
-      opening = { ...opening, lead: rest, trail: rest };
+    if (goal === null && (wasAtRest || wasWide)) {
+      const at = wasWide ? max : rest;
+      opening = { ...opening, lead: at, trail: at };
     }
-    if (goal?.kind === "to" && goal.at !== 0) goal = { ...goal, at: rest };
+    if (goal?.kind === "to" && goal.at !== 0) {
+      goal = { ...goal, at: goingWide ? max : rest };
+    }
     opening.lead = Math.min(opening.lead, max);
     opening.trail = Math.min(opening.trail, max);
     fitWall();
@@ -262,6 +284,8 @@ export function createCut(stage: HTMLElement): Cut {
   }
 
   function go(next: Goal) {
+    // While it shuts for a new screen, nothing else may move it.
+    if (whenShut.length > 0 && next.kind !== "slam") return;
     goal = next;
     if (calm.matches || document.hidden || !visible) jump();
     else ask();
@@ -305,6 +329,10 @@ export function createCut(stage: HTMLElement): Cut {
   const stopDrag = listenForDrag(stage, slider, {
     grab(side) {
       if (goal?.kind === "slam") return null;
+      settling =
+        goal?.kind === "to" &&
+        goal.at === range.rest &&
+        opening.lead > range.rest + 2;
       const at =
         (side === "up") === (leader === "up") ? opening.lead : opening.trail;
       if (side !== leader) {
@@ -320,12 +348,17 @@ export function createCut(stage: HTMLElement): Cut {
       return at;
     },
     move(at) {
+      settling = false;
       goal = { kind: "held", at };
       opening.lead = resist(at, range.max);
       if (calm.matches) opening.trail = opening.lead;
       ask();
     },
     release(speed) {
+      if (settling) {
+        openTo(range.rest);
+        return;
+      }
       goal = { kind: "free" };
       opening.leadSpeed = calm.matches ? 0 : speed;
       if (calm.matches) {
@@ -336,9 +369,11 @@ export function createCut(stage: HTMLElement): Cut {
       } else ask();
     },
     toggle() {
+      if (settling) return;
       openTo(opening.lead > range.rest * 0.5 ? 0 : range.rest);
     },
     step(by) {
+      settling = false;
       const from = goal?.kind === "to" ? goal.at : opening.lead;
       openTo(clamp(from + (range.max * by) / 100, 0, range.max));
     },
@@ -389,6 +424,12 @@ export function createCut(stage: HTMLElement): Cut {
   document.addEventListener("visibilitychange", hide);
   content.addEventListener("focusin", uncover);
   void lightUp();
+  // The first sizes were taken with another font.
+  void document.fonts?.ready.then(() => {
+    if (gone || !current) return;
+    measure();
+    render();
+  });
 
   return {
     refresh(next) {
@@ -424,8 +465,9 @@ export function createCut(stage: HTMLElement): Cut {
       }
       return new Promise((resolve) => {
         whenShut.push(resolve);
-        const time = quick ? 0.2 : 0.4;
-        go({ kind: "slam", pull: (2 * opening.lead) / time ** 2 });
+        const slam = slamFrom(opening, quick ? 0.2 : 0.4);
+        opening = slam.opening;
+        go(slam.goal);
         // A window behind another one gets no frames.
         setTimeout(() => {
           if (whenShut.includes(resolve)) jump();
@@ -434,6 +476,9 @@ export function createCut(stage: HTMLElement): Cut {
     },
     open() {
       openTo(range.rest);
+    },
+    widen() {
+      go({ kind: "to", at: range.max, stiffness: 34, damping: 11 });
     },
     nudge() {
       if (goal || calm.matches || Math.abs(opening.lead - range.rest) > 1)

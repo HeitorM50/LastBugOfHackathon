@@ -11,6 +11,8 @@ import { HalfWord } from "./Word";
 
 export interface CutHandle {
   shut(quick?: boolean): Promise<void>;
+  open(): void;
+  widen(): void;
 }
 
 interface Props {
@@ -31,6 +33,7 @@ interface Props {
 }
 
 const HINT_DELAY_MS = 2400;
+const SHORT_WAIT_MS = 160;
 
 /** The giant word, its two halves, and what is between them. */
 export function CutStage({
@@ -61,27 +64,41 @@ export function CutStage({
     ref,
     () => ({
       shut: (quick) => cut.current?.shut(quick) ?? Promise.resolve(),
+      open: () => cut.current?.open(),
+      widen: () => cut.current?.widen(),
     }),
     [],
   );
 
   useLayoutEffect(() => {
     cut.current?.refresh({ tone, shape, busy });
-    cut.current?.open();
+    if (!busy) {
+      cut.current?.open();
+      return;
+    }
+    // A quick answer goes straight to its report, without a flash of this.
+    const timer = setTimeout(() => cut.current?.open(), SHORT_WAIT_MS);
+    return () => clearTimeout(timer);
   }, [tone, shape, busy, contentKey]);
 
-  // Once, after everything settles.
+  // Once, after everything settles. The home page has its example instead.
+  const hint = !busy && tone !== "home";
   useLayoutEffect(() => {
-    if (busy) return;
+    if (!hint) return;
     const timer = setTimeout(() => cut.current?.nudge(), HINT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [busy]);
+  }, [hint]);
 
   return (
     <div className="stage" ref={stage}>
       <div className="paper">
         <div className="on-paper">
-          <section className="content" aria-label={label} aria-live="polite">
+          <section
+            className="content"
+            aria-label={label}
+            // The form speaks for itself, only when there is an error.
+            aria-live={tone === "home" && !busy ? undefined : "polite"}
+          >
             {children}
           </section>
           {above && (

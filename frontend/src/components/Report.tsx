@@ -26,8 +26,12 @@ function Title({ scene }: { scene: Scene }) {
   const { name, heading } = sceneTitle(scene);
   return (
     <h1 tabIndex={-1} className="skill">
-      {name}
-      <span className="sr-only">: {heading}</span>
+      <span className="skill-name">{name}</span>
+      <span className="sr-only">: </span>
+      {/* On small screens the cut word is hard to read, so this is written. */}
+      <span className={scene.kind === "done" ? "small-verdict" : "sr-only"}>
+        {heading}
+      </span>
     </h1>
   );
 }

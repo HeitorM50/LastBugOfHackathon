@@ -4,14 +4,21 @@ import { EXAMPLES } from "../examples";
 import { parseSkillLink } from "../link";
 import { revealHidden, VERDICTS } from "../report";
 import { reportHref } from "../route";
+import { DEMO_BUTTON } from "../useDemo";
 import { StaticCut } from "./StaticCut";
 import type { View } from "./view";
 
 export const EXAMPLES_ID = "examples";
 const LINK_ID = "link";
 const shown = EXAMPLES[0]!.report;
+const line = shown.actions[0]!;
 
-export function homeView(): View {
+interface Example {
+  showing: boolean;
+  toggle: () => void;
+}
+
+export function homeView(example: Example): View {
   return {
     tone: "home",
     shape: HOME,
@@ -27,23 +34,30 @@ export function homeView(): View {
     ),
     label: "Check a skill",
     contentKey: "home",
-    content: <LinkForm />,
+    content: <LinkForm example={example} />,
     above: (
-      <>
-        <p>A made-up skill says</p>
+      <div className="demo">
+        <p>
+          <b>Made-up example:</b> {shown.skill} says
+        </p>
         <strong>“{shown.promise.quote}”</strong>
-      </>
+      </div>
     ),
     below: (
-      <>
-        <p>but its files do</p>
-        <code>{shown.actions[0]?.evidence}</code>
-      </>
+      <div className="demo">
+        <p>
+          but {line.file}, line {line.line}, does
+        </p>
+        <code>{line.evidence}</code>
+        <strong className="found" data-tone={shown.verdict}>
+          {VERDICTS[shown.verdict].title}
+        </strong>
+      </div>
     ),
   };
 }
 
-function LinkForm() {
+function LinkForm({ example }: { example: Example }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -84,9 +98,31 @@ function LinkForm() {
       </div>
       <div className="under-field">
         <p id="link-help" className={error ? "wrong" : undefined} role="status">
-          {error ?? "You get a verdict and the exact line of code behind it."}
+          {error ?? "Get a verdict and the exact line of code."}
         </p>
-        <a href={reportHref(EXAMPLES[0]!.link)}>Try a made-up example</a>
+        <div className="example">
+          <span aria-hidden="true">Made-up example:</span>
+          {/* The same example in words, for who can't see the cut. */}
+          <p className="sr-only">
+            A made-up example: {shown.skill} says “{shown.promise.quote}”, but{" "}
+            {line.file}, line {line.line}, does {line.evidence} The verdict:{" "}
+            {VERDICTS[shown.verdict].title}.
+          </p>
+          <button
+            type="button"
+            {...{ [DEMO_BUTTON]: "" }}
+            aria-label={`${example.showing ? "Hide" : "Show"} the made-up example`}
+            onClick={example.toggle}
+          >
+            {example.showing ? "Hide" : "Show"}
+          </button>
+          <a
+            href={reportHref(EXAMPLES[0]!.link)}
+            aria-label="Full report of the made-up example"
+          >
+            Full report
+          </a>
+        </div>
       </div>
     </form>
   );

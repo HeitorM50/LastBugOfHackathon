@@ -9,6 +9,7 @@ import {
 } from "./components/Report";
 import { examplesHref, inputHref, parseRoute, useHash } from "./route";
 import { sceneTitle, useScene, type Scene } from "./scene";
+import { useDemo } from "./useDemo";
 
 function goToExamples() {
   const title = document.getElementById(EXAMPLES_ID);
@@ -71,9 +72,11 @@ export function App() {
     if (atHome && hash === examplesHref) goToExamples();
   }, [atHome, hash]);
 
+  const demo = useDemo(cut, atHome, hash !== examplesHref);
+
   const view =
     shown.kind === "home"
-      ? homeView()
+      ? homeView(demo)
       : shown.kind === "waiting"
         ? waitingView(shown)
         : shown.kind === "failed"

@@ -69,6 +69,25 @@ export function settle(at: number, { rest, max }: Range): number {
   return Math.min(at, max);
 }
 
+/**
+ * Shuts it in about this many seconds, from wherever it is. It may have just
+ * started to open: that speed is dropped, or a short way back takes forever.
+ */
+export function slamFrom(
+  { lead, leadSpeed, trail, trailSpeed }: Opening,
+  seconds: number,
+): { opening: Opening; goal: Goal } {
+  return {
+    opening: {
+      lead,
+      leadSpeed: Math.min(leadSpeed, 0),
+      trail,
+      trailSpeed: Math.min(trailSpeed, 0),
+    },
+    goal: { kind: "slam", pull: (2 * Math.max(lead, 24)) / seconds ** 2 },
+  };
+}
+
 /** One frame. `done` means nothing is moving anymore. */
 export function advance(
   start: Opening,
