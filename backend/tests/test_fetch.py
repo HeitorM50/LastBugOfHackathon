@@ -745,3 +745,34 @@ def test_folder_of_a_large_repository_keeps_the_safety_checks(monkeypatch):
     assert not [url for url in requested if "link" in url or ".." in url or "bad" in url]
     with pytest.raises(NotFoundError):
         fetch_skill(f"{LINK}/tree/main/skills/none", client=large())
+
+
+def test_folder_of_a_large_repository_read_with_a_target(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_BYTES", 1000)
+    link = f"{LINK}/tree/main/skills/a"
+    target = fetch.resolve_link(link, client=large())
+    requested = []
+    result = fetch_skill(link, client=large(requested=requested), target=target)
+    assert result.files == {"SKILL.md": b"# a", "run.sh": b"ls\n"}
+    assert (result.ref, result.subpath, result.commit) == (
+        target.ref, target.subpath, target.commit)
+    # The commit is not asked for again: one API call, then the folder at that commit.
+    assert sorted(requested) == sorted([
+        f"{API}/git/trees/{SHA}?recursive=1",
+        f"{RAW}skills/a/SKILL.md", f"{RAW}skills/a/run.sh"])
+
+
+@pytest.mark.parametrize("status", [404, 429, 500])
+def test_a_file_of_the_folder_that_fails_is_reported_as_a_failed_download(monkeypatch, status):
+    # The server does not cache a report with this reason.
+    monkeypatch.setattr(fetch, "MAX_BYTES", 1000)
+    tree = make_tree({**FOLDER, "data.bin": b"x" * 2000})
+
+    def handler(request):
+        url = str(request.url)
+        if url.endswith("run.sh"):
+            return httpx.Response(status)
+        return large(raw=FOLDER, tree=tree).send(request, stream=True)
+
+    result = fetch_skill(f"{LINK}/tree/main/skills/a", client=client_for(handler))
+    assert result.skipped == (SkippedEntry("run.sh", "download failed"),)
