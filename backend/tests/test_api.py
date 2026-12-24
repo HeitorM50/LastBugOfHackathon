@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import ai, main, worker
+from app.cache import ReportCache
 from app.fetch import (
     DownloadError,
     FetchError,
@@ -18,9 +19,12 @@ from app.fetch import (
     RateLimitError,
     SkillFiles,
     SkippedEntry,
+    Target,
+    _parse_link,
 )
 from app.pipeline import analyze_files
 from app.schemas import AnalyzeResponse, Promise
+from app.visitors import Window
 from app.worker import Limits, Outcome, run_isolated
 
 LINK = "https://github.com/octo/kit/tree/main/skills/tidy"
@@ -40,12 +44,28 @@ def in_process(monkeypatch):
     monkeypatch.setattr(main, "run_isolated", lambda job, link, limits: job(link))
 
 
+def resolve(link):
+    """What app.fetch.resolve_link does, without asking GitHub."""
+    parsed = _parse_link(link)
+    return Target(parsed.owner, parsed.repo, "main", "skills/tidy", "c" * 40)
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    """No test sees the reports or the visitors of another, and none asks GitHub."""
+    monkeypatch.setattr(main, "RESOLVE", resolve)
+    monkeypatch.setattr(main, "_cache", ReportCache())
+    monkeypatch.setattr(main, "_running", {})
+    monkeypatch.setattr(main, "_requests", Window(1000, 600))
+    monkeypatch.setattr(main, "_analyses", Window(1000, 600))
+
+
 @pytest.fixture
 def download(monkeypatch):
     """Replaces the download with these files, or with an error."""
 
     def use(files=None, skipped=(), error=None, subpath="skills/tidy"):
-        def fetch(link):
+        def fetch(link, target=None):
             if error:
                 raise error
             return SkillFiles(
@@ -257,14 +277,16 @@ def test_too_many_at_once_is_refused_and_health_still_answers(monkeypatch):
 
     monkeypatch.setattr(main, "run_isolated", slow)
     monkeypatch.setattr(main, "_slots", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(main, "MAX_WAITING", 0)
+    monkeypatch.setattr(main, "RESOLVE", by_name)
     with TestClient(main.app) as shared:  # one event loop for every request
-        send = lambda: shared.post("/analyze", json={"link": LINK})
-        running = [threading.Thread(target=send) for _ in range(2)]
+        send = lambda name: shared.post("/analyze", json={"link": f"{LINK}-{name}"})
+        running = [threading.Thread(target=send, args=(name,)) for name in ("a", "b")]
         try:
             for thread in running:
                 thread.start()
                 assert started.acquire(timeout=5)
-            response = send()
+            response = send("c")
             assert error_of(response) == (503, "rate_limited")
             assert response.headers["retry-after"] == "30"
             assert shared.get("/health").json() == {"status": "ok"}
@@ -272,17 +294,22 @@ def test_too_many_at_once_is_refused_and_health_still_answers(monkeypatch):
             finish.set()
             for thread in running:
                 thread.join()
-        assert send().status_code == 200  # the places are free again
+        assert send("c").status_code == 200  # the places are free again
+
+
+def by_name(link):
+    """A commit of its own for each link."""
+    return Target("octo", "kit", "main", "skills/tidy", link)
 
 
 # --- the worker process ------------------------------------------------------
 
 
-def echo(link):
+def echo(link, **options):
     return Outcome(200, link.encode(), str(os.getpid()))
 
 
-def sleep(link):
+def sleep(link, **options):
     time.sleep(60)
 
 

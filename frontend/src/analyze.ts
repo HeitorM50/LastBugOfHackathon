@@ -37,8 +37,8 @@ export class AnalyzeError extends Error {
 /** A free server that was asleep needs about a minute to start. */
 export const WAKE_MS = 100_000;
 const WAKE_RETRY_MS = 3_000;
-/** The server stops an analysis at 270 s and says so. Give it time to. */
-export const ANALYSIS_MS = 285_000;
+/** An analysis can wait 20 s for a place, and the server stops it at 270 s. */
+export const ANALYSIS_MS = 305_000;
 const MAX_MESSAGE = 300;
 
 interface Options {
