@@ -626,6 +626,8 @@ class _Shell:
                 if not value.startswith("-"):
                     self.variables[value] = (frozenset(stdin & {_NET, _DECODED}), None)
             return set(), 0
+        if name == "trap" and len(args) > 1:
+            self.nested(args[0].value, args[0].line)
         if name == "alias":
             for word in args[:50]:
                 alias, equals, meaning = word.value.partition("=")

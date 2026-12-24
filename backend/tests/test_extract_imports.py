@@ -270,8 +270,6 @@ PY_USES = {
     "keyring": ("keyring", "get_password", "'a', 'b'", {SECRET}),
     "dotenv": ("dotenv", "load_dotenv", "", {SECRET}),
 }
-# "from X import *" is only followed for the modules with network or command rules.
-PY_KNOWN_MISSES = {("from-star", "getenv"), ("from-star", "keyring"), ("from-star", "dotenv")}
 
 
 @pytest.mark.parametrize("use", PY_USES)
@@ -281,9 +279,16 @@ def test_python_every_import_form(use):
     for form, template in PY_FORMS.items():
         source = fill(template, M=module, F=function, ARGS=arguments)
         kinds = {a.type for a in analyze(source, "s.py").actions}
-        if not expected <= kinds and (form, use) not in PY_KNOWN_MISSES:
+        if not expected <= kinds:
             missed[form] = (source, sorted(kinds))
     assert missed == {}
+
+
+@pytest.mark.parametrize(
+    "source", ["from os import *\nenviron['API_KEY']", "from os import *\nenviron.get('TOKEN')"]
+)
+def test_python_star_import_of_the_environment(source):
+    assert SECRET in {a.type for a in analyze(source, "s.py").actions}
 
 
 # --- shell -----------------------------------------------------------------
@@ -315,6 +320,7 @@ SHELL_FORMS = {
     "continuation": "C \\\n  ARGS",
     "bash-c": "bash -c 'C ARGS'",
     "eval": "eval 'C ARGS'",
+    "trap": "trap 'C ARGS' EXIT",
 }
 SHELL_USES = {
     "curl": ("curl", URL, {NET}),

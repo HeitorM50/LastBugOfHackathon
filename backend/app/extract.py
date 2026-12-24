@@ -190,8 +190,13 @@ _COMMAND_CALLS = set(
     "runpy.run_module ctypes.CDLL ctypes.WinDLL ctypes.cdll.LoadLibrary".split()
 ) | {f"os.{kind}{suffix}" for kind in ("exec", "spawn")
      for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
+_SECRET_CALLS = set(
+    "os.getenv os.getenvb os.environ keyring.get_password keyring.get_credential "
+    "dotenv.load_dotenv dotenv.dotenv_values".split()
+)
 # "from X import *" only matters for modules that have rules.
-_STAR_MODULES = {name.rpartition(".")[0] for name in _NETWORK_CALLS | _COMMAND_CALLS}
+_RULE_CALLS = _NETWORK_CALLS | _COMMAND_CALLS | _SECRET_CALLS
+_STAR_MODULES = {name.rpartition(".")[0] for name in _RULE_CALLS}
 _EVAL_CALLS = {"builtins.exec", "builtins.eval"}
 _DECODERS = re.compile(
     r"(?:base64\.\w*decode\w*|binascii\.(?:a2b_\w+|unhexlify)|codecs\.decode"
@@ -266,7 +271,8 @@ class _Python:
                     wanted = ".".join([node.id, *reversed(attributes)])
                     for module in sorted(self.stars):
                         full = f"{module}.{wanted}"
-                        if full in _NETWORK_CALLS or full in _COMMAND_CALLS:
+                        known = f"{module}.{node.id}"  # environ.get is os.environ.get
+                        if full in _RULE_CALLS or known in _SECRET_CALLS:
                             return full
             elif isinstance(node, ast.Call) and depth < 5:
                 base = self.name_of_call(node, depth + 1)
