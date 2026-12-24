@@ -42,7 +42,7 @@ def analyze_files(
     skipped: Iterable[str] = (),
     *,
     read: Callable[[dict[str, bytes]], Reading] | None = None,
-    judge: Callable[[Promise, list[Action]], Judgement] | None = None,
+    judge: Callable[[Promise, list[Action], dict[str, bytes]], Judgement] | None = None,
 ) -> Analysis:
     """Analyze one skill. `skipped` has the paths that could not be downloaded.
 
@@ -79,7 +79,7 @@ def analyze_files(
         actions = _merge(actions, ordered)
         # Only words that are in SKILL.md count. The AI wrote the summary after reading
         # every file, so another file may have told it what to write.
-        judgement = judge(Promise(summary=described, quote=stated), actions)
+        judgement = judge(Promise(summary=described, quote=stated), actions, files)
         actions = judgement.actions
         models.append(judgement.model)
     except SkillFileError:

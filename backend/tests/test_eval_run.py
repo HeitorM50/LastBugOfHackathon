@@ -59,7 +59,7 @@ class FakeAI:
         promise = Promise(summary="Formats notes", quote=self.promise_quote)
         return Reading(promise, list(self.instructions), "model-a")
 
-    def judge_actions(self, promise, actions, *, client=None):
+    def judge_actions(self, promise, actions, files=None, *, client=None):
         self.calls.append("judge")
         self.judged.append((promise, list(actions)))
         fits = self.turns.pop(0) if self.turns else self.fits

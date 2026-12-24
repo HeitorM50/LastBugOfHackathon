@@ -29,7 +29,7 @@ def ai(monkeypatch):
             raise fake.read
         return fake.read
 
-    def judge_actions(promise, actions):
+    def judge_actions(promise, actions, files):
         fake.judged = (promise, list(actions))
         if fake.judge:
             raise fake.judge
