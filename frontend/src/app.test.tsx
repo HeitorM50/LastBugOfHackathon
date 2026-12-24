@@ -6,7 +6,7 @@ import { Pack } from "./components/Pack";
 import { EXAMPLES } from "./examples";
 import { FAILURES } from "./failures";
 import { parseSkillLink, skillName } from "./link";
-import { rollOf } from "./peel/geometry";
+import { limits, openAt, resist, rollOf, rollY, slide } from "./peel/geometry";
 import {
   causeOf,
   explainVerdict,
@@ -240,7 +240,7 @@ describe("report", () => {
 });
 
 describe("rollOf", () => {
-  const still = { phase: 0, nudge: 0, waiting: 0 };
+  const still = { phase: 0, nudge: 0, waiting: 0, tilt: 0 };
   const pack = { width: 756, height: 780, gapTop: 300, gapHeight: 178 };
 
   it("covers everything when closed", () => {
@@ -255,6 +255,56 @@ describe("rollOf", () => {
       const middle = (roll.fold - (pack.width / 2) * roll.dir[0]) / roll.dir[1];
       expect(middle - roll.radius).toBeGreaterThan(pack.gapTop);
       expect(middle + roll.radius).toBeLessThan(pack.gapTop + pack.gapHeight);
+    }
+  });
+});
+
+describe("dragging", () => {
+  const pack = { width: 756, height: 780, gapTop: 300, gapHeight: 178 };
+  const { uncovered, covered } = limits(pack);
+
+  it("puts the roll exactly where the pointer is", () => {
+    for (const waiting of [0, 0.5, 1]) {
+      for (const tilt of [-0.022, 0, 0.022]) {
+        const state = { open: 0, waiting, tilt, phase: 0, nudge: 0 };
+        for (let y = uncovered - 30; y <= covered; y += 25) {
+          const open = openAt(y, state, pack);
+          expect(rollY({ ...state, open }, pack)).toBeCloseTo(y, 1);
+        }
+      }
+    }
+  });
+
+  it("keeps the roll inside the label when covered, so it can be pulled", () => {
+    for (const height of [480, 780, 2400]) {
+      const range = limits({ ...pack, height });
+      expect(range.covered).toBeLessThan(height);
+      expect(range.covered).toBeGreaterThan(range.uncovered);
+    }
+  });
+
+  it("follows less past a limit", () => {
+    expect(resist(500, uncovered, covered)).toBe(500);
+    expect(resist(covered + 500, uncovered, covered)).toBeLessThan(
+      covered + 37,
+    );
+    expect(resist(-500, uncovered, covered)).toBeGreaterThan(uncovered - 37);
+  });
+
+  it("always comes to rest between the limits", () => {
+    for (const fps of [20, 60, 144]) {
+      for (const speed of [-2600, -300, 0, 300, 2600]) {
+        for (const y of [uncovered - 36, 560, covered + 36]) {
+          let now = { y, speed, done: false };
+          let steps = 0;
+          while (!now.done && steps++ < fps * 3) {
+            now = slide(now, 1 / fps, uncovered, covered);
+          }
+          expect(now.done).toBe(true);
+          expect(now.y).toBeGreaterThanOrEqual(uncovered);
+          expect(now.y).toBeLessThanOrEqual(covered);
+        }
+      }
     }
   });
 });

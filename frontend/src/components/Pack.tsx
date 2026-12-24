@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { createPeel, type LabelState, type Peel } from "../peel/peel";
 import { ACTION_LABELS, fitLabel, revealHidden, sentence } from "../report";
 import type { Action, AnalyzeResponse } from "../types";
@@ -9,11 +9,13 @@ interface Props {
   report?: AnalyzeResponse;
   /** The action shown under the label. */
   selected?: number;
+  /** Goes up every time someone chooses an action. */
+  picks?: number;
   /** What the lower half of the closed label says. */
   inside?: { title: string; text: string };
-  followPointer?: boolean;
 }
 
+const HINT_DELAY_MS = 2600;
 const NOT_PRINTED = {
   title: "What's inside?",
   text: "Not printed on the label.",
@@ -35,17 +37,23 @@ export function Pack({
   state,
   report,
   selected = 0,
+  picks = 0,
   inside = NOT_PRINTED,
-  followPointer = false,
 }: Props) {
   const pack = useRef<HTMLDivElement>(null);
   const drawing = useRef<HTMLDivElement>(null);
+  const grip = useRef<HTMLDivElement>(null);
   const peel = useRef<Peel | null>(null);
   const first = useRef(state);
 
   useLayoutEffect(() => {
-    if (!pack.current || !drawing.current) return;
-    const created = createPeel(pack.current, drawing.current, first.current);
+    if (!pack.current || !drawing.current || !grip.current) return;
+    const created = createPeel(
+      pack.current,
+      drawing.current,
+      grip.current,
+      first.current,
+    );
     peel.current = created;
     return () => {
       created.destroy();
@@ -61,29 +69,33 @@ export function Pack({
     peel.current?.refresh();
   }, [name, report, inside]);
 
-  // A short tug shows that the code under the label changed.
-  const shown = useRef(selected);
+  // Choosing an action uncovers its code, with a short tug if it was in view.
+  const shownPick = useRef(picks);
   useEffect(() => {
-    if (shown.current === selected) return;
-    shown.current = selected;
+    if (shownPick.current === picks) return;
+    shownPick.current = picks;
+    peel.current?.reveal();
     peel.current?.nudge(-16);
     const timer = setTimeout(() => peel.current?.nudge(0), 160);
     return () => clearTimeout(timer);
-  }, [selected]);
+  }, [picks]);
 
-  const follow = (event: PointerEvent<HTMLDivElement>) => {
-    const box = event.currentTarget.getBoundingClientRect();
-    const fromCenter = Math.abs((event.clientX - box.left) / box.width - 0.5);
-    peel.current?.nudge(-24 + 14 * fromCenter);
-  };
+  // Once, after the label settles: a small drop that says "this moves".
+  useEffect(() => {
+    if (state !== "open") return;
+    let back: ReturnType<typeof setTimeout>;
+    const timer = setTimeout(() => {
+      peel.current?.nudge(30);
+      back = setTimeout(() => peel.current?.nudge(0), 260);
+    }, HINT_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(back);
+    };
+  }, [state]);
 
   return (
-    <div
-      ref={pack}
-      className={`pack pack-${report?.verdict ?? "closed"}`}
-      onPointerMove={followPointer ? follow : undefined}
-      onPointerLeave={followPointer ? () => peel.current?.nudge(0) : undefined}
-    >
+    <div ref={pack} className={`pack pack-${report?.verdict ?? "closed"}`}>
       <div className="under" />
       <div className="label" aria-hidden="true">
         <div className="label-inside">
@@ -107,6 +119,25 @@ export function Pack({
         {report && <Under report={report} action={report.actions[selected]} />}
       </section>
       <div ref={drawing} className="drawing" aria-hidden="true" />
+      <div
+        ref={grip}
+        className="grip"
+        hidden={state !== "open"}
+        role="slider"
+        tabIndex={0}
+        aria-label="Pull the label"
+        aria-orientation="vertical"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={0}
+      >
+        <span className="grip-hint" aria-hidden="true">
+          <svg viewBox="0 0 16 24" width="16" height="24">
+            <path d="M3 9l5-6 5 6M3 15l5 6 5-6" />
+          </svg>
+          Drag
+        </span>
+      </div>
     </div>
   );
 }
@@ -134,7 +165,7 @@ function PromiseText({
   return (
     <>
       <p className="label-name">{name}</p>
-      {quote && <p className="caption">The label says</p>}
+      {quote && <p className="caption">The skill says</p>}
       <blockquote className={`print ${sizeOf(words)}`}>{words}</blockquote>
     </>
   );
@@ -151,7 +182,7 @@ function Under({
   const more = files.length - MAX_STUCK_FILES;
   return (
     <>
-      <p className="caption">Under it</p>
+      <p className="caption">What its code does</p>
       {action ? (
         <>
           <h2>{ACTION_LABELS[action.type]}</h2>

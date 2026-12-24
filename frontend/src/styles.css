@@ -178,7 +178,11 @@ h1 {
 }
 
 .home h1 {
-  font-size: clamp(60px, 5.7vw, 82px);
+  font-size: clamp(50px, 4.6vw, 66px);
+}
+
+.home .reason {
+  font-size: 19px;
 }
 
 h2 {
@@ -486,7 +490,7 @@ form label {
   flex-direction: column;
   justify-content: flex-end;
   height: 46%;
-  padding: 0 44px 46px;
+  padding: 0 44px 92px;
   background: var(--label-dark);
 }
 
@@ -521,6 +525,75 @@ form label {
 .drawing canvas {
   position: absolute;
   max-width: none;
+}
+
+/* The handle. It sits on the roll, drawn or not, and moves with it. */
+.grip {
+  position: absolute;
+  z-index: 5;
+  top: -36px;
+  inset-inline: -20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 72px;
+  border-radius: 14px;
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.grip[hidden] {
+  display: none;
+}
+
+.grip-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 16px 5px 11px;
+  border-radius: 9px;
+  color: white;
+  background: var(--label-ink);
+  font-size: 17px;
+  font-weight: 700;
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.grip-hint path {
+  fill: none;
+  stroke: var(--label);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.grip:hover .grip-hint {
+  transform: scale(1.07);
+}
+
+.pack[data-held] {
+  user-select: none;
+}
+
+.pack[data-held],
+.pack[data-held] * {
+  cursor: grabbing;
+}
+
+.pack[data-held] .grip-hint {
+  transform: scale(0.95);
+}
+
+.pack:has(.grip:not([hidden])) .says {
+  cursor: grab;
+}
+
+/* The label is over the code: a mouse grabs the label, not the text. */
+.pack[data-covered] .does {
+  pointer-events: none;
 }
 
 .pack[data-drawn] :is(.label, .says) {
@@ -780,6 +853,107 @@ pre {
   font: 700 16px var(--sans);
 }
 
+/* The example next to the form */
+.showcase {
+  grid-area: pack;
+  min-width: 0;
+}
+
+.showcase-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  margin-bottom: 10px;
+  color: var(--soft);
+}
+
+.showcase-result strong {
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: white;
+}
+
+.showcase .pack {
+  position: relative;
+  top: 0;
+  min-height: 664px;
+}
+
+/* How it works */
+.how {
+  max-width: 1440px;
+  margin: auto;
+  padding: 72px 60px 88px 48px;
+}
+
+.how > h2 {
+  max-width: 15em;
+  margin-bottom: 40px;
+  font-size: clamp(34px, 4.2vw, 60px);
+  font-weight: 800;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+}
+
+.how h3 {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.how p {
+  margin-top: 6px;
+  color: var(--soft);
+}
+
+.how ol {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 32px clamp(24px, 4vw, 60px);
+  counter-reset: step;
+  list-style: none;
+}
+
+.how ol li {
+  padding-top: 16px;
+  border-top: 3px solid var(--label);
+  counter-increment: step;
+}
+
+.how ol h3::before {
+  content: counter(step) ". ";
+}
+
+.results {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 40px clamp(20px, 3vw, 44px);
+  margin: 64px 0 48px;
+}
+
+.results li {
+  display: flex;
+  flex-direction: column;
+}
+
+.results h3 {
+  margin-top: 22px;
+}
+
+.results .mini {
+  zoom: 1.75;
+}
+
+.results .results-next {
+  margin-top: auto;
+  padding-top: 12px;
+  color: white;
+  font-weight: 700;
+}
+
 /* Examples */
 .examples {
   display: grid;
@@ -949,11 +1123,75 @@ pre {
   }
 
   .home h1 {
-    font-size: clamp(50px, 10vw, 82px);
+    font-size: clamp(37px, 8.4vw, 66px);
+  }
+}
+
+@media (max-width: 1100px) {
+  .how {
+    max-width: 850px;
+  }
+
+  .results {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .how ol {
+    grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 560px) {
+  .how {
+    padding: 40px 16px 56px;
+  }
+
+  .how > h2 {
+    margin-bottom: 28px;
+  }
+
+  .how h3 {
+    font-size: 19px;
+  }
+
+  .how p {
+    font-size: 16px;
+  }
+
+  .results {
+    gap: 32px 16px;
+    margin: 44px 0 36px;
+  }
+
+  .results .mini {
+    zoom: 1.35;
+  }
+
+  .home .reason {
+    margin-top: 12px;
+    font-size: 17px;
+  }
+
+  .home form {
+    margin-top: 16px;
+  }
+
+  .showcase .pack {
+    min-height: 480px;
+  }
+
+  .grip {
+    top: -28px;
+    inset-inline: -10px;
+    height: 56px;
+  }
+
+  .grip-hint {
+    padding: 2px 13px 2px 9px;
+    font-size: 16px;
+  }
   header {
     padding: 8px 16px 0;
   }
@@ -1022,7 +1260,7 @@ pre {
   }
 
   .label-inside {
-    padding: 0 24px 30px;
+    padding: 0 24px 66px;
   }
 
   .label-name {

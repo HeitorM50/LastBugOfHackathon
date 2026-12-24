@@ -4,6 +4,7 @@ interface VerdictCopy {
   title: string;
   nextStep: string;
   detail: string;
+  meaning: string; // for people who have not seen a report yet
 }
 
 export const VERDICTS: Record<Verdict, VerdictCopy> = {
@@ -11,21 +12,26 @@ export const VERDICTS: Record<Verdict, VerdictCopy> = {
     title: "Matches the promise",
     nextStep: "Check the list and decide",
     detail: "SkillGap only knows what it found. Are you fine with each action?",
+    meaning:
+      "What we found in the files fits the description. You still decide.",
   },
   unexplained: {
     title: "Unexplained",
     nextStep: "Ask the author",
     detail: "Find out why the skill needs this before you install it.",
+    meaning: "The files do something the description never mentions.",
   },
   contradicts: {
     title: "Contradicts the promise",
     nextStep: "Do not install",
     detail: "The line under the label is the reason.",
+    meaning: "The files do something that goes against the description.",
   },
   could_not_verify: {
     title: "Could not verify",
     nextStep: "Treat as a risk",
     detail: "Part of this skill is unread, so don't assume it is fine.",
+    meaning: "Some files could not be read, so we can't tell you what they do.",
   },
 };
 

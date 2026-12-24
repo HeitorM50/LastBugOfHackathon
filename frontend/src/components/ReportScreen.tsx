@@ -38,6 +38,7 @@ export function ReportScreen({ link }: { link: string }) {
   const [state, setState] = useState<State>({ status: "waiting" });
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState(0);
+  const [picks, setPicks] = useState(0);
   const title = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -138,7 +139,10 @@ export function ReportScreen({ link }: { link: string }) {
           <ActionList
             report={report}
             selected={selected}
-            onSelect={setSelected}
+            onSelect={(index) => {
+              setSelected(index);
+              setPicks(picks + 1);
+            }}
           />
         ) : (
           <>
@@ -162,6 +166,7 @@ export function ReportScreen({ link }: { link: string }) {
         }
         report={report}
         selected={selected}
+        picks={picks}
         inside={failure ? NOT_OPENED : undefined}
       />
     </div>
