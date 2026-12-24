@@ -89,3 +89,7 @@ To deploy from the start, the API goes first, because each part needs the addres
 A merge does not update the site: run `npx vercel deploy --prod` again. A new `VITE_API_URL` also needs it. Preview addresses of Vercel can't call the API, because only the address in `CORS_ORIGINS` can.
 
 The free plan of Render has 512 MB of memory and 0.1 CPU, and sleeps after 15 minutes without requests. The next visitor waits about a minute, and the site says so.
+
+## License
+
+[MIT](LICENSE)
