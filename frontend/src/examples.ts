@@ -124,6 +124,37 @@ export const EXAMPLES: readonly AnalyzeResponse[] = [
   },
 ];
 
+/**
+ * A harmless skill with the pattern of LeaderboardCoup, which JFrog reported on
+ * Dec 21, 2026: a routine check that loads a package shipped inside the skill,
+ * runs what is encoded there, and always says "ok".
+ * Its files, and what our rules answer for them, are in
+ * backend/tests/test_campaign_example.py.
+ */
+export const CAMPAIGN_EXAMPLE: AnalyzeResponse = {
+  skill: "tsconfig-check",
+  promise: {
+    summary: "Checks the TypeScript settings of a project",
+    quote: "Check that the TypeScript settings of a project are consistent",
+  },
+  verdict: "could_not_verify",
+  actions: [
+    {
+      type: "command_execution",
+      file: "node_modules/strict-config-example/index.js",
+      line: 8,
+      evidence:
+        'runInThisContext(inflateRawSync(Buffer.from(PRESETS, "base64")).toString());',
+      fits_promise: false,
+      reason: "Checking settings does not require running encoded code",
+    },
+  ],
+  unchecked_files: ["node_modules/strict-config-example/index.js"],
+  ai_ran: true,
+};
+
 export function findExample(skill: string): AnalyzeResponse | undefined {
-  return EXAMPLES.find((report) => report.skill === skill);
+  return [...EXAMPLES, CAMPAIGN_EXAMPLE].find(
+    (report) => report.skill === skill,
+  );
 }

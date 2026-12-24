@@ -172,6 +172,34 @@ header .brand {
 .intro strong {
   font-weight: 800;
 }
+/* A promise and what the files do, on the same two columns as the title. */
+.gap {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  gap: inherit;
+  margin-top: clamp(4px, 1vw, 16px);
+}
+.gap b {
+  font-weight: 850;
+}
+.gap strong {
+  display: block;
+  font-size: clamp(1.3rem, 2.5vw, 2.75rem);
+  font-weight: 900;
+  font-stretch: 70%;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+.found {
+  width: fit-content;
+  padding: 0.06em 0.28em 0.1em;
+  background: var(--tone-plate);
+  color: var(--tone-ink);
+}
+.scene-home {
+  --half: clamp(52px, 17svh, 260px);
+}
 .scene:not(.scene-home) {
   --half: clamp(52px, 18svh, 230px);
 }
@@ -334,6 +362,14 @@ details[open] .open-text {
 [data-lit] > .inside,
 [data-lit] > .half {
   opacity: 0;
+  animation: covered 420ms;
+}
+/* Until the wall has faded in over them, so nothing in the cut shows through. */
+@keyframes covered {
+  from,
+  to {
+    opacity: 1;
+  }
 }
 [data-held],
 [data-held] * {
@@ -590,11 +626,7 @@ pre.size-s {
   font-weight: 850;
 }
 .more .demo .found {
-  width: fit-content;
   margin-top: 6px;
-  padding: 0.06em 0.28em 0.1em;
-  background: var(--tone-plate);
-  color: var(--tone-ink);
 }
 .demo code {
   margin-top: 2px;
@@ -790,11 +822,17 @@ pre.size-s {
   outline: 3px solid;
   outline-offset: 6px;
 }
+.results + .results {
+  padding-top: clamp(56px, 8vw, 120px);
+}
+.results-head p {
+  max-width: 36em;
+}
 .results li {
   background: var(--tone-plate);
   color: var(--tone-ink);
 }
-.results a {
+.results li a {
   display: grid;
   grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
   gap: 0 clamp(24px, 4vw, 72px);
@@ -802,7 +840,7 @@ pre.size-s {
   padding-right: var(--gutter);
   text-decoration: none;
 }
-.results a:focus-visible {
+.results li a:focus-visible {
   outline: 5px solid var(--tone-ink);
   outline-offset: -8px;
 }
@@ -926,10 +964,10 @@ pre.size-s {
   }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .results a:hover .mini-up {
+  .results li a:hover .mini-up {
     transform: translateY(-9px);
   }
-  .results a:hover .mini-down {
+  .results li a:hover .mini-down {
     transform: translateY(9px);
   }
 }
@@ -963,7 +1001,7 @@ pre.size-s {
   .decision,
   .findings,
   .how li,
-  .results a {
+  .results li a {
     grid-template-columns: minmax(0, 1fr);
   }
   .lead {
@@ -973,6 +1011,18 @@ pre.size-s {
   .intro {
     font-size: 1rem;
     line-height: 1.35;
+  }
+  .scene-home {
+    --half: clamp(46px, 10.5svh, 110px);
+  }
+  .gap {
+    row-gap: 8px;
+    margin-top: 0;
+    font-size: 0.9375rem;
+    line-height: 1.3;
+  }
+  .gap strong {
+    font-size: 1.375rem;
   }
   .content {
     padding-top: 10px;
@@ -1007,7 +1057,7 @@ pre.size-s {
   .unchecked {
     grid-column: auto;
   }
-  .results a {
+  .results li a {
     padding-right: 0;
   }
   .result-text {
@@ -1059,8 +1109,8 @@ pre.size-s {
 
 @media (max-height: 480px) {
   :root,
-  .scene:not(.scene-home) {
-    --half: 44px;
+  .scene {
+    --half: 44px !important;
   }
   .lead {
     padding-top: 0;

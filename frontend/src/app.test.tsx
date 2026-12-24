@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { homeView } from "./components/Home";
+import indexPage from "../index.html?raw";
+import { HomeRest, homeView } from "./components/Home";
 import {
   failedView,
   ReportRest,
@@ -21,8 +22,8 @@ import {
 import { SHAPES } from "./cut/shapes";
 import { parseReport } from "./contract";
 import { createDemo, markSeen, START_MS, STAY_MS, wasSeen } from "./demo";
-import { EXAMPLES, findExample } from "./examples";
-import { FAILURES } from "./failures";
+import { CAMPAIGN_EXAMPLE, EXAMPLES, findExample } from "./examples";
+import { FAILURES, LINK_TO_FOLDER } from "./failures";
 import { parseSkillLink, skillName } from "./link";
 import {
   causeOf,
@@ -142,11 +143,13 @@ describe("the made-up examples", () => {
   });
 
   it("follow the contract", () => {
-    for (const report of EXAMPLES) expect(parseReport(report)).toEqual(report);
+    for (const report of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
+      expect(parseReport(report)).toEqual(report);
+    }
   });
 
   it("have their own addresses, which no link can reach", () => {
-    for (const report of EXAMPLES) {
+    for (const report of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
       const route = parseRoute(exampleHref(report.skill));
       expect(route).toEqual({ screen: "example", skill: report.skill });
       expect(findExample(report.skill)).toBe(report);
@@ -158,6 +161,23 @@ describe("the made-up examples", () => {
   it("are the only reports marked as made up", () => {
     expect(html(EXAMPLES[0]!, true)).toContain("Made-up example");
     expect(html(EXAMPLES[0]!)).not.toContain("Made-up");
+  });
+
+  it("open in one click from the home page", () => {
+    const page = renderToStaticMarkup(<HomeRest />);
+    for (const report of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
+      expect(page).toContain(`href="${exampleHref(report.skill)}"`);
+    }
+    expect(page).toContain("made-up, harmless copy");
+  });
+
+  it("only use web addresses that can't be real, or GitHub's", () => {
+    const hosts = JSON.stringify([...EXAMPLES, CAMPAIGN_EXAMPLE]).matchAll(
+      /https?:\/\/([\w.-]+)/g,
+    );
+    for (const [, host] of hosts) {
+      expect(host).toMatch(/(^|\.)example\.invalid$|^api\.github\.com$/);
+    }
   });
 
   it("does not break on a wrong address", () => {
@@ -203,6 +223,38 @@ describe("failedView", () => {
   it("has its own words when there is no message", () => {
     expect(page("")).toContain(FAILURES.not_found.message.slice(0, 20));
     expect(page()).toContain(FAILURES.not_found.message.slice(0, 20));
+  });
+});
+
+describe("a link that is too big", () => {
+  const page = (link: string, message?: string) =>
+    renderToStaticMarkup(
+      <>
+        {
+          failedView(
+            { kind: "failed", link, failure: "too_large", message },
+            () => {},
+          ).content
+        }
+      </>,
+    );
+
+  it("suggests the folder of the skill, even with a message of the server", () => {
+    const message = "The repository has more than 5000 files.";
+    for (const link of [
+      "https://github.com/o/r",
+      "https://github.com/o/r/tree/main",
+    ]) {
+      expect(page(link)).toContain(LINK_TO_FOLDER);
+      expect(page(link, message)).toContain(message);
+      expect(page(link, message)).toContain(LINK_TO_FOLDER);
+    }
+  });
+
+  it("does not suggest it when the link is already a folder", () => {
+    const link = "https://github.com/o/r/tree/main/skills/a";
+    expect(page(link)).toContain(FAILURES.too_large.message);
+    expect(page(link)).not.toContain(LINK_TO_FOLDER);
   });
 });
 
@@ -270,6 +322,19 @@ describe("report", () => {
       expect(page).toContain("none reported");
     },
   );
+
+  it("explains that it could not verify, without accusing", () => {
+    const unread: Partial<AnalyzeResponse> = {
+      verdict: "could_not_verify",
+      unchecked_files: ["bin/tool"],
+    };
+    const page = html(response(unread));
+    expect(page).toContain("We could not check everything");
+    expect(page).toContain("not an accusation");
+    const partial = html(response({ ...unread, ai_ran: false }));
+    expect(partial).toContain(PARTIAL.detail.slice(0, 30));
+    expect(partial).not.toContain("not an accusation");
+  });
 
   it("says that a check without the AI is partial, and nothing else", () => {
     const page = html(
@@ -565,9 +630,36 @@ describe("the example on the home page", () => {
     const below = renderToStaticMarkup(<>{view.below}</>);
     const form = renderToStaticMarkup(<>{view.content}</>);
     expect(above).toContain("Made-up example");
-    expect(below).toContain("scripts/doctor.mjs, line 8");
+    expect(above).toContain("doctor.mjs, line 8");
     expect(below).toContain("Contradicts the promise");
-    expect(form).toContain("A made-up example: markdown-kit says");
+    expect(form).toContain("In the made-up example, markdown-kit says");
     expect(form).toContain('aria-label="Show the made-up example"');
+  });
+});
+
+describe("the first screen", () => {
+  it("shows the promise and what the files do before anything moves", () => {
+    for (const showing of [false, true]) {
+      const { lead } = homeView({ showing, toggle: () => {} });
+      const page = renderToStaticMarkup(<>{lead}</>);
+      expect(page).toContain("Made-up example:");
+      expect(page).toContain("“Format and tidy Markdown”");
+      expect(page).toContain("Downloads and runs a program");
+      expect(page).not.toContain("aria-hidden");
+    }
+  });
+});
+
+describe("the social preview", () => {
+  it("has whole addresses", () => {
+    const site = "https://skillgap-theta.vercel.app/";
+    const meta = (name: string) =>
+      new RegExp(`(?:property|name)="${name}"\\s+content="([^"]*)"`).exec(
+        indexPage,
+      )?.[1];
+    expect(meta("og:url")).toBe(site);
+    expect(meta("og:image")).toBe(`${site}preview.jpg`);
+    expect(meta("twitter:image")).toBe(`${site}preview.jpg`);
+    expect(meta("twitter:card")).toBe("summary_large_image");
   });
 });
