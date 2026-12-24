@@ -8,3 +8,7 @@ __pycache__/
 # root-anchored: eval/skills may contain node_modules on purpose
 /frontend/node_modules/
 /frontend/dist/
+# saved AI answers of eval/run.py
+/eval/.cache/
+build/
+*.egg-info/
