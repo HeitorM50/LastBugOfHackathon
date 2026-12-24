@@ -31,7 +31,7 @@ flowchart LR
 
 | Step | Who does it |
 | --- | --- |
-| Find actions in Python, JavaScript, shell and configuration files | Code: parsing and rules |
+| Find actions in Python, JavaScript, shell and configuration files, and the commands written in Markdown code | Code: parsing and rules |
 | Read what the skill promises and what its instructions order in plain language | AI (Gemini) |
 | Check that each quote from the AI exists in the file, and find its line | Code |
 | Judge whether the promise explains each action | AI (Gemini) |
