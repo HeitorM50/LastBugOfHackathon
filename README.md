@@ -44,9 +44,12 @@ It uses the API on `http://127.0.0.1:8410`. For another address, copy `.env.exam
 
 ## Deploy
 
-The API runs on Render (`render.yaml`) and the site on Vercel (`frontend/vercel.json`). Each one needs the address of the other, so the API goes first, with a temporary value.
+| Part | Where | Address |
+| --- | --- | --- |
+| Site | Vercel, project `skillgap` | https://skillgap-theta.vercel.app |
+| API | Render, service `skillgap-api` (`render.yaml`) | https://skillgap-api-hqoa.onrender.com |
 
-**Before you start.** Vercel only lets the **owner** of a personal repository import it. On its free plan, while the repository is private, it also only deploys commits written by the owner of the Vercel account. So the owner of this repository does step 2, and making the repository public first avoids blocked deployments.
+To deploy from the start, the API goes first, because each part needs the address of the other.
 
 1. **Render, the API.** At [dashboard.render.com](https://dashboard.render.com), click **New > Blueprint** and connect this repository, branch `main`. Render reads `render.yaml` and asks for three values:
 
@@ -58,12 +61,21 @@ The API runs on Render (`render.yaml`) and the site on Vercel (`frontend/vercel.
 
    Click **Deploy Blueprint**, wait for **Live**, and copy the address of `skillgap-api`, like `https://skillgap-api-xxxx.onrender.com`. Open it with `/health` at the end: it must show `{"status":"ok"}`.
 
-2. **Vercel, the site.** At [vercel.com/new](https://vercel.com/new), import this repository. Set **Root Directory** to `frontend`, and add the variable `VITE_API_URL` with the Render address, for all environments. Click **Deploy** and copy the address of the site, like `https://skillgap.vercel.app`. The build stops with a message if the variable is missing.
+2. **Vercel, the site.** Upload it from a computer that is logged in to the Vercel account. The project is not connected to GitHub, so it does not matter who owns the repository or wrote the commits:
+
+   ```bash
+   cd frontend
+   npx vercel link                             # choose the project skillgap
+   npx vercel env add VITE_API_URL production  # only the first time: the Render address
+   npx vercel deploy --prod
+   ```
+
+   Run it inside `frontend/`: any other folder would be published as it is. The build stops with a message if the variable is missing.
 
 3. **Back to Render.** In `skillgap-api` > **Environment**, change `CORS_ORIGINS` to the address of the site, exactly as in the browser and without a path. Save and deploy.
 
 4. **Check.** Open the site and analyze `https://github.com/anthropics/skills/tree/main/skills/pdf`. If it says "Partial check", the Gemini key is missing or out of quota. If it says that the server did not answer, compare `CORS_ORIGINS` and `VITE_API_URL` with the two addresses.
 
-A new `VITE_API_URL` only works after a new deployment on Vercel. Preview addresses of Vercel can't call the API, because only the address in `CORS_ORIGINS` can.
+A merge does not update the site: run `npx vercel deploy --prod` again. A new `VITE_API_URL` also needs it. Preview addresses of Vercel can't call the API, because only the address in `CORS_ORIGINS` can.
 
 The free plan of Render has 512 MB of memory and 0.1 CPU, and sleeps after 15 minutes without requests. The next visitor waits about a minute, and the site says so.
