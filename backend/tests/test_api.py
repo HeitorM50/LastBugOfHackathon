@@ -23,7 +23,7 @@ from app.fetch import (
     _parse_link,
 )
 from app.pipeline import analyze_files
-from app.schemas import AnalyzeResponse, Promise
+from app.schemas import AnalyzeResponse, CommitOrigin, Promise
 from app.visitors import Window
 from app.worker import Limits, Outcome, run_isolated
 
@@ -56,6 +56,7 @@ def fresh(monkeypatch):
     monkeypatch.setattr(main, "RESOLVE", resolve)
     monkeypatch.setattr(main, "_cache", ReportCache())
     monkeypatch.setattr(main, "_running", {})
+    monkeypatch.setattr(main, "_origins", {})
     monkeypatch.setattr(main, "_requests", Window(1000, 600))
     monkeypatch.setattr(main, "_analyses", Window(1000, 600))
 
@@ -108,7 +109,88 @@ def test_success_returns_the_contract(download, model):
     assert result.promise.quote == "Tidies files."
     assert set(response.json()) == set(AnalyzeResponse.model_fields)
     assert response.json()["source"] == {
-        "owner": "octo", "repo": "kit", "folder": "skills/tidy", "commit": "c" * 40}
+        "owner": "octo", "repo": "kit", "folder": "skills/tidy", "commit": "c" * 40,
+        "commit_origin": "repository"}
+
+
+@pytest.fixture
+def check(monkeypatch):
+    """A repository whose links are resolved here, and a check that counts."""
+
+    class Check:
+        origin = CommitOrigin.NOT_FOUND
+        asked = 0
+
+        def __call__(self, target):
+            self.asked += 1
+            if isinstance(self.origin, Exception):
+                raise self.origin
+            return self.origin
+
+    def resolve(link):
+        ref = _parse_link(link).tree[0]
+        return Target("octo", "kit", ref, "skills/tidy", "c" * 40)
+
+    fake = Check()
+    monkeypatch.setattr(main, "RESOLVE", resolve)
+    monkeypatch.setattr(main, "CHECK", fake)
+    return fake
+
+
+COMMIT_LINK = LINK.replace("main", "c" * 40)
+
+
+def origin(link):
+    response = post(link)
+    assert response.status_code == 200
+    return AnalyzeResponse.model_validate_json(response.content).source.commit_origin
+
+
+def test_each_link_gets_its_own_origin_from_one_cached_report(download, model, check):
+    download()
+    assert [origin(link) for link in (COMMIT_LINK, LINK, COMMIT_LINK, LINK)] == [
+        "not_found", "repository", "not_found", "repository"]
+    assert len(main._cache) == 1
+    assert check.asked == 1  # the branch needs no check, and one is enough
+
+
+def test_the_origin_is_asked_again_after_a_while(download, model, check, monkeypatch):
+    download()
+    assert origin(COMMIT_LINK) == "not_found"
+    monkeypatch.setattr(main, "_origins", {k: (v, 0.0) for k, (v, _) in main._origins.items()})
+    check.origin = CommitOrigin.REPOSITORY  # merged
+    assert origin(COMMIT_LINK) == "repository"
+
+
+@pytest.mark.parametrize("answer", [CommitOrigin.UNKNOWN, RuntimeError("secret-value")])
+def test_a_failed_check_does_not_cost_the_report(download, model, check, caplog, answer):
+    download()
+    check.origin = answer
+    assert origin(COMMIT_LINK) == "unknown"
+    assert "secret-value" not in caplog.text
+    check.origin = CommitOrigin.REPOSITORY
+    assert origin(COMMIT_LINK) == "repository"  # a failure is not remembered
+
+
+def test_the_known_origins_are_bounded(download, model, check, monkeypatch):
+    monkeypatch.setattr(main, "MAX_ORIGINS", 1)
+    main._origins[("a",)] = (CommitOrigin.REPOSITORY, 0.0)
+    download()
+    origin(COMMIT_LINK)
+    assert list(main._origins) == [("octo", "kit", "c" * 40)]
+
+
+def test_an_error_is_not_checked(download, check):
+    download(error=NotFoundError("Not there."))
+    assert error_of(post(COMMIT_LINK)) == (404, "not_found")
+    assert check.asked == 0
+
+
+def test_a_skill_cannot_write_its_own_origin(download, model, check):
+    fake = b'"commit_origin":null}}'
+    download({"SKILL.md": SKILL, fake.decode(): b"curl https://example.invalid\n",
+              "run.sh": b"curl https://example.invalid '" + fake + b"'\n"})
+    assert origin(COMMIT_LINK) == "not_found"
 
 
 def test_a_whole_repository_has_no_folder(download, model):

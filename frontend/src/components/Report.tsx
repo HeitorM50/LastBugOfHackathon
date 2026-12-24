@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { READING, SHAPES, UNREAD } from "../cut/shapes";
 import { FAILURES, LINK_TO_FOLDER } from "../failures";
-import { isWholeRepository } from "../link";
+import { isWholeRepository, originDoubt } from "../link";
 import {
   ACTION_LABELS,
   adviceFor,
@@ -14,7 +14,7 @@ import {
   type Choice,
 } from "../report";
 import { examplesHref, inputHref } from "../route";
-import { Version } from "./Version";
+import { OriginWarning, Version } from "./Version";
 import { sceneTitle, type Scene } from "../scene";
 import type { Action, AnalyzeResponse } from "../types";
 import type { View } from "./view";
@@ -168,6 +168,7 @@ export function reportView(scene: Of<"done">): View {
     ? `“${quote}”`
     : summary || (report.ai_ran ? "No promise was found" : PARTIAL.noPromise);
   const action = pick === "files" ? undefined : report.actions[pick];
+  const doubt = scene.example ? null : originDoubt(report.source, link);
   return {
     tone: report.verdict,
     shape: SHAPES[report.verdict],
@@ -183,6 +184,7 @@ export function reportView(scene: Of<"done">): View {
               <strong>{PARTIAL.notice}</strong>
             </p>
           )}
+          {doubt && <OriginWarning {...doubt} />}
         </div>
         <PromiseText
           text={promise}
@@ -377,6 +379,7 @@ export function ReportRest({
         key={scene.link}
         source={scene.example ? null : report.source}
         example={scene.example ? scene.link : null}
+        doubt={scene.example ? null : originDoubt(report.source, scene.link)}
       />
       <Findings
         report={report}

@@ -17,8 +17,13 @@ from app.fetch import (
     NotFoundError,
     RateLimitError,
     SkippedEntry,
+    Target,
+    check_commit,
     fetch_skill,
+    names_commit,
+    resolve_link,
 )
+from app.schemas import CommitOrigin
 
 LINK = "https://github.com/octo/skill"
 SHA = "c" * 40
@@ -776,3 +781,126 @@ def test_a_file_of_the_folder_that_fails_is_reported_as_a_failed_download(monkey
 
     result = fetch_skill(f"{LINK}/tree/main/skills/a", client=client_for(handler))
     assert result.skipped == (SkippedEntry("run.sh", "download failed"),)
+
+
+# --- does the commit belong to the repository? --------------------------------
+
+NEW, OLD, OTHER, TAGGED, PULL, FORK, ORPHAN = (letter * 40 for letter in "9812345")
+COMPARED = {NEW: "identical", OLD: "behind", OTHER: "ahead", TAGGED: "diverged",
+            PULL: "diverged", FORK: "ahead"}  # ORPHAN has nothing in common: 404
+
+
+def packets(*lines):
+    return b"".join(b"%04x%s\n" % (len(line) + 5, line.encode()) for line in lines) + b"0000"
+
+
+REFS = packets(
+    f"{NEW} refs/heads/main",
+    f"{OTHER} refs/heads/feature/x",
+    f"{'d' * 40} refs/tags/v1 peeled:{TAGGED}",
+    f"{ORPHAN} refs/tags/light",
+    f"{PULL} refs/pull/1/head",  # not asked for
+)
+
+
+def check(commit, compare=None, refs=None, asked=None):
+    """check_commit on a small repository. An answer can be replaced, or be an error."""
+
+    def answer(given, normal):
+        if isinstance(given, Exception):
+            raise given
+        return given or normal
+
+    def handler(request):
+        if asked is not None:
+            asked.append(request.method)
+        if request.method == "GET":
+            assert str(request.url) == f"{API}/compare/HEAD...{commit}?per_page=1&page=2"
+            body = json.dumps({"status": COMPARED.get(commit)}).encode()
+            missing = commit not in COMPARED
+            return answer(compare, httpx.Response(404) if missing else streamed(body))
+        assert str(request.url) == "https://github.com/octo/skill.git/git-upload-pack"
+        assert request.headers["git-protocol"] == "version=2"
+        assert "authorization" not in request.headers
+        return answer(refs, streamed(REFS))
+
+    return check_commit(Target("octo", "skill", commit, "", commit), client=client_for(handler))
+
+
+def test_commits_of_the_default_branch_take_one_call():
+    for commit in (NEW, OLD):
+        asked = []
+        assert check(commit, asked=asked) == CommitOrigin.REPOSITORY
+        assert asked == ["GET"]
+
+
+@pytest.mark.parametrize("commit", [OTHER, TAGGED, ORPHAN])
+def test_the_latest_commit_of_a_branch_or_tag(commit, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "secret")  # only for the API
+    asked = []
+    assert check(commit, asked=asked) == CommitOrigin.REPOSITORY
+    assert asked == ["GET", "POST"]
+
+
+@pytest.mark.parametrize("commit", [FORK, PULL])
+def test_the_commit_of_a_fork_or_a_pull_request_is_not_found(commit):
+    assert check(commit) == CommitOrigin.NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "compare",
+    [httpx.ConnectError("x"), httpx.ReadTimeout("x"), httpx.Response(500), httpx.Response(422),
+     httpx.Response(403, headers={"X-RateLimit-Remaining": "0"}), httpx.Response(301),
+     httpx.Response(200, content=b"{"), httpx.Response(200, content=b"[]"),
+     httpx.Response(200, content=b'{"status": "new"}')],
+)
+def test_an_unanswered_comparison_is_unknown(compare):
+    if isinstance(compare, httpx.Response) and compare.status_code == 200:
+        compare = streamed(compare.content)
+    assert check(FORK, compare=compare) == CommitOrigin.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [httpx.ConnectError("x"), httpx.ReadTimeout("x"), httpx.Response(401), httpx.Response(302),
+     b"", REFS[:-4], REFS[:-10], b"zzzz", b"0001", b"0004", b"-001", b"<html>"],
+)
+def test_an_unanswered_or_cut_list_of_branches_is_unknown(refs):
+    refs = streamed(refs) if isinstance(refs, bytes) else refs
+    assert check(FORK, refs=refs) == CommitOrigin.UNKNOWN
+
+
+def test_a_list_of_branches_that_is_too_long_or_too_slow(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_API_BYTES", 100)
+    assert check(FORK) == CommitOrigin.UNKNOWN
+    monkeypatch.setattr(fetch, "CHECK_SECONDS", -1.0)
+    asked = []
+    assert check(NEW, asked=asked) == CommitOrigin.UNKNOWN
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    "ref, commit, expected",
+    [("HEAD", FORK, False), ("main", FORK, False), ("feature/x", FORK, False),
+     ("v1.0", FORK, False), ("release-2026", FORK, False), ("deadbeef", FORK, False),
+     ("pulled", FORK, False), ("heads/main", FORK, False),
+     (FORK, FORK, True), (FORK[:7], FORK, True), (FORK[:4], FORK, True),
+     ("ABCDEF1", "abcdef1" + "0" * 33, True), (f"any-0-g{FORK[:7]}", FORK, True),
+     (f"a/b-0-g{FORK[:7]}", FORK, True), ("refs/pull/1/head", FORK, True),
+     ("pull/1/head", FORK, True), ("pull/1/merge", FORK, True), ("main~1", FORK, True),
+     ("main^2", FORK, True), (":/text", FORK, True), ("someone:main", FORK, True),
+     ("main@{1}", FORK, True), ("a..b", FORK, True), ("a b", FORK, True)],
+)
+def test_only_a_link_that_can_name_a_commit_is_checked(ref, commit, expected):
+    assert names_commit(Target("octo", "skill", ref, "", commit)) is expected
+
+
+@pytest.mark.parametrize("ref", ["refs/pull/1/head", "pull/1/head"])
+def test_a_pull_request_in_a_link_is_checked(ref):
+    def handler(request):
+        found = str(request.url) == f"{API}/commits/{ref}"
+        return streamed(PULL.encode()) if found else httpx.Response(422)
+
+    target = resolve_link(f"{LINK}/tree/{ref}/folder", client=client_for(handler))
+    assert (target.ref, target.subpath) == (ref, "folder")
+    assert names_commit(target)

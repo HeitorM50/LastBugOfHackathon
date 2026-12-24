@@ -91,7 +91,8 @@ def test_the_json_has_the_same_fields_as_the_api(answer, capsys):
     assert data["actions"] == [BAD.model_dump(mode="json")]
     assert set(AnalyzeResponse.model_fields) == set(data) - {"commit", "problem"}
     assert data["source"] == {
-        "owner": "octo", "repo": "kit", "folder": "skills/tidy", "commit": "c" * 40}
+        "owner": "octo", "repo": "kit", "folder": "skills/tidy", "commit": "c" * 40,
+        "commit_origin": None}  # the command line does not check it
     assert data["commit"] == "c" * 40
 
 

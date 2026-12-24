@@ -9,6 +9,9 @@ A request asks GitHub for the commit of its link. The report of that commit may
 be in the cache, or being written for someone else. Only otherwise does it take
 one of the places for an analysis.
 
+Whether that commit belongs to the repository is not in the cached report: a link
+to a branch and a link to a commit share it. It is added to each answer.
+
 The limits and the cache are per process, so run a single uvicorn worker.
 """
 
@@ -29,7 +32,8 @@ from starlette.exceptions import HTTPException
 
 from app import timing
 from app.cache import ReportCache
-from app.fetch import FetchError, Target, resolve_link
+from app.fetch import FetchError, Target, check_commit, names_commit, resolve_link
+from app.schemas import CommitOrigin
 from app.visitors import Window, address_of
 from app.worker import (
     Limits,
@@ -57,6 +61,9 @@ BUSY_RETRY_SECONDS = 30
 WINDOW_SECONDS = 600
 VISITOR_REQUESTS = int(os.environ.get("VISITOR_REQUESTS") or 120)  # any answer
 VISITOR_ANALYSES = int(os.environ.get("VISITOR_ANALYSES") or 20)  # new reports
+# A commit can be merged later, so what was found is asked again after a while.
+ORIGIN_SECONDS = 600
+MAX_ORIGINS = 1000
 LOCAL_ORIGINS = (  # the Vite servers of the frontend
     "http://localhost:5173",
     "http://localhost:4401",
@@ -71,6 +78,7 @@ _waiting_lock = threading.Lock()
 # Only the event loop touches these, so they need no lock.
 _cache = ReportCache()
 _running: dict[tuple[str, ...], asyncio.Task[Outcome]] = {}
+_origins: dict[tuple[str, ...], tuple[CommitOrigin, float]] = {}  # and until when
 _requests = Window(VISITOR_REQUESTS, WINDOW_SECONDS)
 _analyses = Window(VISITOR_ANALYSES, WINDOW_SECONDS)
 _github: httpx.Client | None = None
@@ -115,12 +123,22 @@ async def _read_link(request: Request) -> str | Response:
         return _bad_request(400, 'Send the link as {"link": "https://github.com/..."}.')
 
 
-def RESOLVE(link: str) -> Target:
-    """The commit of a link. One connection to GitHub serves every request."""
+def _client() -> httpx.Client:
+    """One connection to GitHub serves every request."""
     global _github
     if _github is None:
         _github = httpx.Client()
-    return resolve_link(link, client=_github)
+    return _github
+
+
+def RESOLVE(link: str) -> Target:
+    """The commit of a link."""
+    return resolve_link(link, client=_client())
+
+
+def CHECK(target: Target) -> CommitOrigin:
+    """Whether that commit is one of the repository."""
+    return check_commit(target, client=_client())
 
 
 def _find(link: str) -> Target | Outcome:
@@ -130,6 +148,40 @@ def _find(link: str) -> Target | Outcome:
         return fetch_failure(error)
     except Exception as error:  # its message could hold anything: only the type
         return internal_failure(type(error).__name__)
+
+
+async def _origin_of(target: Target) -> CommitOrigin:
+    """Never an error: a check that fails must not cost anyone the report."""
+    if not names_commit(target):
+        return CommitOrigin.REPOSITORY
+    key = (target.owner.lower(), target.repo, target.commit)
+    known = _origins.get(key)
+    if known and time.monotonic() < known[1]:
+        return known[0]
+    try:
+        origin = await run_in_threadpool(CHECK, target)
+    except Exception as error:  # its message could hold anything: only the type
+        _log.warning("commit check: %s", type(error).__name__)
+        return CommitOrigin.UNKNOWN
+    if origin == CommitOrigin.UNKNOWN:
+        _log.warning("commit check: GitHub did not give a usable answer")
+        return origin
+    _origins.pop(key, None)
+    _origins[key] = (origin, time.monotonic() + ORIGIN_SECONDS)
+    if len(_origins) > MAX_ORIGINS:
+        del _origins[next(iter(_origins))]
+    return origin
+
+
+_NO_ORIGIN = b'"commit_origin":null}}'  # how every report ends (app.schemas.Source)
+
+
+async def _report(body: bytes, target: Target) -> Response:
+    """The report, for the link of this request."""
+    if body.endswith(_NO_ORIGIN):
+        origin = await _origin_of(target)
+        body = body.removesuffix(_NO_ORIGIN) + b'"commit_origin":"%s"}}' % origin.encode()
+    return _response(Outcome(200, body))
 
 
 def _wait_for_slot() -> bool:
@@ -195,7 +247,7 @@ async def analyze(request: Request) -> Response:
     report = _cache.get(key)
     if report is not None:
         _log.info("analyze 200: from the cache, commit %.1fs", github)
-        return _response(Outcome(200, report))
+        return await _report(report, target)
     task = _running.get(key)
     mine = task is None
     if mine:
@@ -209,6 +261,8 @@ async def analyze(request: Request) -> Response:
     _log.info(
         "analyze %s: %s, commit %.1fs", outcome.status, "new" if mine else "shared", github
     )
+    if outcome.status == 200:
+        return await _report(outcome.body, target)
     if outcome.status != 503:
         return _response(outcome)
     if mine:
