@@ -24,7 +24,7 @@ export const VERDICTS: Record<Verdict, VerdictCopy> = {
   contradicts: {
     title: "Contradicts the promise",
     nextStep: "Do not install",
-    detail: "The line under the label is the reason.",
+    detail: "The line in the cut is the reason.",
     meaning: "The files do something that goes against the description.",
   },
   could_not_verify: {
@@ -61,6 +61,21 @@ export function fitLabel(action: Action): string {
   if (action.fits_promise === false) return "Does not fit the promise";
   if (SERIOUS.has(action.type)) return "Serious, whatever the promise says";
   return action.fits_promise ? "Fits the promise" : "Not judged yet";
+}
+
+/** What the cut shows: one action, or the files nobody could read. */
+export type Choice = number | "files";
+
+/** The first thing to show is what decided the verdict. */
+export function firstPick(report: AnalyzeResponse): Choice {
+  if (
+    report.unchecked_files.length > 0 &&
+    (report.verdict === "could_not_verify" || report.actions.length === 0)
+  ) {
+    return "files";
+  }
+  const cause = causeOf(report);
+  return cause ? report.actions.indexOf(cause) : 0;
 }
 
 /** The action behind the verdict, if there is one. */

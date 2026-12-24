@@ -1,31 +1,87 @@
-import { useEffect, useRef } from "react";
-import { EXAMPLES_ID, HomeScreen } from "./components/HomeScreen";
-import { ReportScreen } from "./components/ReportScreen";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CutStage, type CutHandle } from "./components/CutStage";
+import { EXAMPLES_ID, HomeRest, homeView } from "./components/Home";
+import {
+  failedView,
+  ReportRest,
+  reportView,
+  waitingView,
+} from "./components/Report";
 import { examplesHref, inputHref, parseRoute, useHash } from "./route";
+import { sceneTitle, useScene, type Scene } from "./scene";
 
 function goToExamples() {
   const title = document.getElementById(EXAMPLES_ID);
-  title?.scrollIntoView({ block: "center" });
+  title?.scrollIntoView({ block: "start" });
   title?.focus({ preventScroll: true });
 }
 
+/** Same screen, maybe with another line in the cut. */
+const sameScreen = (a: Scene, b: Scene) =>
+  a.kind === b.kind &&
+  (a.kind === "home" || (b.kind !== "home" && a.link === b.link));
+
 export function App() {
   const hash = useHash();
-  const route = parseRoute(hash);
-  const main = useRef<HTMLElement>(null);
-  const shownHash = useRef<string | null>(null);
+  const { scene, retry, choose } = useScene(parseRoute(hash));
+  const [shown, setShown] = useState<Scene>(scene);
+  const cut = useRef<CutHandle>(null);
+  const latest = useRef(scene);
+  const shutting = useRef(false);
+  const [startHash] = useState(hash);
+  const [navigated, setNavigated] = useState(false);
 
-  // On navigation, start the new screen from its top, or from the examples.
+  if (!navigated && hash !== startHash) setNavigated(true);
+
+  // The cut shuts on the old scene, the scene changes, and it opens again.
   useEffect(() => {
-    if (shownHash.current === hash) return;
-    const firstLoad = shownHash.current === null;
-    shownHash.current = hash;
-    if (hash === examplesHref) goToExamples();
-    else if (!firstLoad) {
-      window.scrollTo(0, 0);
-      main.current?.focus({ preventScroll: true });
-    }
-  }, [hash]);
+    latest.current = scene;
+    if (shown === scene || shutting.current) return;
+    shutting.current = true;
+    void cut.current?.shut(sameScreen(scene, shown)).then(() => {
+      shutting.current = false;
+      setShown(latest.current);
+    });
+  }, [scene, shown]);
+
+  // Start a new screen from its top, and read its title out.
+  const before = useRef<Scene>(shown);
+  useLayoutEffect(() => {
+    const from = before.current;
+    before.current = shown;
+    const { name, heading } = sceneTitle(shown);
+    document.title =
+      shown.kind === "home"
+        ? `${name}: ${heading}`
+        : `${name}: ${heading} | SkillGap`;
+    if (sameScreen(from, shown)) return;
+    const sameLink =
+      from.kind !== "home" && shown.kind !== "home" && from.link === shown.link;
+    if (!sameLink) window.scrollTo(0, 0);
+    if (shown.kind === "home" && window.location.hash === examplesHref) return;
+    const focus = document.activeElement;
+    // Opening the page is not a navigation, and someone may have moved on.
+    if (!navigated) return;
+    if (sameLink && focus && focus !== document.body) return;
+    document.querySelector("h1")?.focus({ preventScroll: true });
+  }, [shown, navigated]);
+
+  const atHome = shown.kind === "home";
+  useEffect(() => {
+    if (atHome && hash === examplesHref) goToExamples();
+  }, [atHome, hash]);
+
+  const view =
+    shown.kind === "home"
+      ? homeView()
+      : shown.kind === "waiting"
+        ? waitingView(shown)
+        : shown.kind === "failed"
+          ? failedView(shown, () => {
+              setNavigated(true);
+              retry();
+            })
+          : reportView(shown);
 
   return (
     <>
@@ -43,11 +99,35 @@ export function App() {
           Examples
         </a>
       </header>
-      <main ref={main} tabIndex={-1}>
-        {route.screen === "home" ? (
-          <HomeScreen />
+      <main className={`scene scene-${shown.kind}`}>
+        <div className="lead">{view.lead}</div>
+        <CutStage
+          ref={cut}
+          tone={view.tone}
+          shape={view.shape}
+          busy={shown.kind === "waiting"}
+          contentKey={view.contentKey}
+          label={view.label}
+          above={view.above}
+          below={view.below}
+        >
+          {view.content}
+        </CutStage>
+        {shown.kind === "home" ? (
+          <HomeRest />
+        ) : shown.kind === "done" ? (
+          <ReportRest
+            scene={shown}
+            // Marks the choice at once, before the cut opens on it.
+            pick={
+              scene.kind === "done" && scene.link === shown.link
+                ? scene.pick
+                : shown.pick
+            }
+            onPick={choose}
+          />
         ) : (
-          <ReportScreen key={route.link} link={route.link} />
+          view.rest
         )}
       </main>
     </>

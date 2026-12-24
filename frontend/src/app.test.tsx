@@ -1,15 +1,25 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { analyze, AnalyzeError } from "./analyze";
-import { ActionList } from "./components/ActionList";
-import { Pack } from "./components/Pack";
+import { ReportRest, reportView } from "./components/Report";
+import {
+  advance,
+  depthOf,
+  openingFor,
+  resist,
+  settle,
+  shut,
+  type Goal,
+  type Opening,
+} from "./cut/motion";
+import { SHAPES } from "./cut/shapes";
 import { EXAMPLES } from "./examples";
 import { FAILURES } from "./failures";
 import { parseSkillLink, skillName } from "./link";
-import { limits, openAt, resist, rollOf, rollY, slide } from "./peel/geometry";
 import {
   causeOf,
   explainVerdict,
+  firstPick,
   fitLabel,
   revealHidden,
   VERDICTS,
@@ -36,13 +46,24 @@ const response = (over: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
   ...over,
 });
 
-const html = (report: AnalyzeResponse) =>
-  renderToStaticMarkup(
+const html = (report: AnalyzeResponse) => {
+  const scene = {
+    kind: "done",
+    link: "https://github.com/owner/repo",
+    report,
+    pick: firstPick(report),
+  } as const;
+  const { lead, content, above, below } = reportView(scene);
+  return renderToStaticMarkup(
     <>
-      <ActionList report={report} selected={0} onSelect={() => {}} />
-      <Pack name={report.skill} state="open" report={report} />
+      {lead}
+      {above}
+      {content}
+      {below}
+      <ReportRest scene={scene} pick={scene.pick} onPick={() => {}} />
     </>,
   );
+};
 
 describe("parseSkillLink", () => {
   it.each([
@@ -186,12 +207,13 @@ describe("report", () => {
         response({ verdict, promise: { summary: "", quote: "" } }),
       );
       expect(page).toContain("No promise was found");
-      expect(page).toContain("No actions were found");
+      expect(page).toContain("No actions found");
+      expect(page).toContain(VERDICTS[verdict].title);
       expect(page).toContain("none reported");
     },
   );
 
-  it("lists every unchecked file when there are too many for the label", () => {
+  it("lists every unchecked file when there are too many for the cut", () => {
     const files = Array.from({ length: 12 }, (_, i) => `bin/file-${i}`);
     const page = html(
       response({ verdict: "could_not_verify", unchecked_files: files }),
@@ -239,72 +261,95 @@ describe("report", () => {
   });
 });
 
-describe("rollOf", () => {
-  const still = { phase: 0, nudge: 0, waiting: 0, tilt: 0 };
-  const pack = { width: 756, height: 780, gapTop: 300, gapHeight: 178 };
-
-  it("covers everything when closed", () => {
-    const roll = rollOf({ ...still, open: 0 }, pack);
-    const corner = pack.width * roll.dir[0] + pack.height * roll.dir[1];
-    expect(roll.fold).toBeGreaterThan(corner);
-  });
-
-  it("stops inside the gap when open, however long the text is", () => {
-    for (const height of [480, 780, 4000]) {
-      const roll = rollOf({ ...still, open: 1 }, { ...pack, height });
-      const middle = (roll.fold - (pack.width / 2) * roll.dir[0]) / roll.dir[1];
-      expect(middle - roll.radius).toBeGreaterThan(pack.gapTop);
-      expect(middle + roll.radius).toBeLessThan(pack.gapTop + pack.gapHeight);
-    }
+describe("firstPick", () => {
+  it("shows what decided the verdict", () => {
+    const actions = [
+      action({ fits_promise: true }),
+      action({ fits_promise: false }),
+    ];
+    expect(firstPick(response({ verdict: "unexplained", actions }))).toBe(1);
+    expect(firstPick(response({ actions, unchecked_files: ["a"] }))).toBe(1);
+    expect(
+      firstPick(
+        response({
+          verdict: "could_not_verify",
+          actions,
+          unchecked_files: ["a"],
+        }),
+      ),
+    ).toBe("files");
+    expect(firstPick(response())).toBe(0);
   });
 });
 
-describe("dragging", () => {
-  const pack = { width: 756, height: 780, gapTop: 300, gapHeight: 178 };
-  const { uncovered, covered } = limits(pack);
-
-  it("puts the roll exactly where the pointer is", () => {
-    for (const waiting of [0, 0.5, 1]) {
-      for (const tilt of [-0.022, 0, 0.022]) {
-        const state = { open: 0, waiting, tilt, phase: 0, nudge: 0 };
-        for (let y = uncovered - 30; y <= covered; y += 25) {
-          const open = openAt(y, state, pack);
-          expect(rollY({ ...state, open }, pack)).toBeCloseTo(y, 1);
-        }
-      }
-    }
-  });
-
-  it("keeps the roll inside the label when covered, so it can be pulled", () => {
-    for (const height of [480, 780, 2400]) {
-      const range = limits({ ...pack, height });
-      expect(range.covered).toBeLessThan(height);
-      expect(range.covered).toBeGreaterThan(range.uncovered);
-    }
-  });
-
-  it("follows less past a limit", () => {
-    expect(resist(500, uncovered, covered)).toBe(500);
-    expect(resist(covered + 500, uncovered, covered)).toBeLessThan(
-      covered + 37,
+describe("shapes", () => {
+  it("tells the four results apart without color", () => {
+    const shapes = Object.values(SHAPES).map(
+      ({ shift, slice, hatched, words }) =>
+        JSON.stringify([shift, slice, hatched, words.length]),
     );
-    expect(resist(-500, uncovered, covered)).toBeGreaterThan(uncovered - 37);
+    expect(new Set(shapes).size).toBe(4);
+  });
+});
+
+describe("the cut", () => {
+  const range = { rest: 100, max: 260 };
+
+  const run = (start: Opening, goal: Goal, fps: number) => {
+    let opening = start;
+    for (let i = 0; i < fps * 4; i++) {
+      const next = advance(opening, goal, range, 1 / fps);
+      opening = next.opening;
+      expect(opening.lead).toBeGreaterThanOrEqual(0);
+      expect(opening.trail).toBeGreaterThanOrEqual(0);
+      if (next.done) return { opening, seconds: i / fps };
+    }
+    throw new Error("It never came to rest");
+  };
+
+  it("uncovers all of its content, however tall", () => {
+    for (const content of [40, 170, 900, 3000]) {
+      const opening = openingFor(content);
+      expect((opening - depthOf(opening)) * 2).toBeGreaterThanOrEqual(content);
+      expect((opening - depthOf(opening)) * 2).toBeLessThan(content + 4);
+    }
   });
 
-  it("always comes to rest between the limits", () => {
+  it("follows the pointer exactly, and less past the end", () => {
+    const held = advance(shut(), { kind: "held", at: 137 }, range, 1 / 60);
+    expect(held.opening.lead).toBe(137);
+    expect(resist(500, range.max)).toBeLessThan(range.max + 31);
+    expect(resist(500, range.max)).toBeGreaterThan(range.max);
+    expect(resist(-50, range.max)).toBe(0);
+  });
+
+  it("always comes to rest after a pull, with both halves together", () => {
     for (const fps of [20, 60, 144]) {
-      for (const speed of [-2600, -300, 0, 300, 2600]) {
-        for (const y of [uncovered - 36, 560, covered + 36]) {
-          let now = { y, speed, done: false };
-          let steps = 0;
-          while (!now.done && steps++ < fps * 3) {
-            now = slide(now, 1 / fps, uncovered, covered);
-          }
-          expect(now.done).toBe(true);
-          expect(now.y).toBeGreaterThanOrEqual(uncovered);
-          expect(now.y).toBeLessThanOrEqual(covered);
+      for (const leadSpeed of [-4000, -300, 0, 300, 4000]) {
+        for (const at of [0, 4, 100, 180, 290]) {
+          const start = { lead: at, leadSpeed, trail: at / 2, trailSpeed: 0 };
+          const { opening } = run(start, { kind: "free" }, fps);
+          expect(opening.trail).toBe(opening.lead);
+          expect(opening.lead).toBe(settle(opening.lead, range));
+          expect(opening.lead).toBeLessThanOrEqual(range.max);
         }
       }
+    }
+  });
+
+  it("shuts and opens at any frame rate", () => {
+    const open = { lead: 100, leadSpeed: 0, trail: 100, trailSpeed: 0 };
+    for (const fps of [20, 60, 144]) {
+      const closed = run(open, { kind: "slam", pull: 1250 }, fps);
+      expect(closed.opening.lead).toBe(0);
+      expect(closed.seconds).toBeLessThan(0.8);
+      const goal = {
+        kind: "to",
+        at: 100,
+        stiffness: 105,
+        damping: 15.5,
+      } as const;
+      expect(run(shut(), goal, fps).opening.lead).toBe(100);
     }
   });
 });

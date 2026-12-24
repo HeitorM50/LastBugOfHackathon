@@ -1,6 +1,5 @@
-import "@fontsource-variable/onest";
-import "@fontsource/bagel-fat-one/latin.css";
-import "@fontsource/dm-mono/latin-500.css";
+import "@fontsource-variable/archivo/wdth.css";
+import "@fontsource-variable/martian-mono";
 import "./styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
