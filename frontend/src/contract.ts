@@ -3,6 +3,7 @@ import type {
   Action,
   ActionType,
   AnalyzeResponse,
+  CommitOrigin,
   SkillPromise,
   Source,
   Verdict,
@@ -22,6 +23,12 @@ const ACTION_TYPES: Record<ActionType, true> = {
   download_and_execute: true,
   send_secrets: true,
   hide_from_user: true,
+};
+
+const ORIGINS: Record<CommitOrigin, true> = {
+  repository: true,
+  not_found: true,
+  unknown: true,
 };
 
 const text = (value: unknown): value is string => typeof value === "string";
@@ -59,9 +66,15 @@ function parseAction(value: unknown): Action | null {
 
 /** Without it there is still a report, only without its version and its link. */
 function parseSource(value: unknown): Source | null {
-  const { owner, repo, folder, commit } = fieldsOf(value);
+  const { owner, repo, folder, commit, commit_origin } = fieldsOf(value);
   if (!text(owner) || !text(repo) || !text(folder) || !text(commit)) return null;
-  const source = { owner, repo, folder, commit };
+  const source = {
+    owner,
+    repo,
+    folder,
+    commit,
+    commit_origin: oneOf(ORIGINS, commit_origin) ? commit_origin : null,
+  };
   return versionLink(source) ? source : null;
 }
 

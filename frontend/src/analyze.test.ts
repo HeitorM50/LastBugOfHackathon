@@ -24,6 +24,7 @@ const REPORT = {
     repo: "repo",
     folder: "",
     commit: "a1".repeat(20),
+    commit_origin: "repository",
   },
 };
 
@@ -252,6 +253,22 @@ describe("parseReport", () => {
       source: null,
     });
   });
+
+  it.each(["not_found", "unknown"])("reads the origin %j", (origin) => {
+    const source = { ...REPORT.source, commit_origin: origin };
+    expect(parseReport({ ...REPORT, source })?.source).toEqual(source);
+  });
+
+  it.each([undefined, null, "fine", true, "toString"])(
+    "does not take %j for the origin",
+    (origin) => {
+      const source = { ...REPORT.source, commit_origin: origin };
+      expect(parseReport({ ...REPORT, source })?.source).toEqual({
+        ...source,
+        commit_origin: null,
+      });
+    },
+  );
 
   it("reads an action that was not judged", () => {
     const { fits_promise: _, reason: __, ...rest } = found!;

@@ -25,12 +25,19 @@ export interface Action {
   reason: string | null;
 }
 
+/**
+ * Whether the commit belongs to the repository. GitHub also shows commits of
+ * forks and pull requests at its address. "not_found" does not prove a fork.
+ */
+export type CommitOrigin = "repository" | "not_found" | "unknown";
+
 /** The version that was checked, with the branch already turned into a commit. */
 export interface Source {
   owner: string;
   repo: string;
   folder: string; // "" for the whole repository
   commit: string; // 40 hexadecimal digits
+  commit_origin: CommitOrigin | null; // null: the API did not say it
 }
 
 export interface AnalyzeResponse {

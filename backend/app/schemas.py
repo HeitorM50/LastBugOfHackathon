@@ -41,6 +41,18 @@ class Action(ContractModel):
     reason: str | None = None
 
 
+class CommitOrigin(StrEnum):
+    """Whether the checked commit belongs to the repository that the link names.
+    GitHub also serves commits of forks and pull requests at its address."""
+
+    # The link names a branch or a tag, or the commit was found in the repository.
+    REPOSITORY = "repository"
+    # Not in the default branch, and not the latest commit of a branch or tag. It can
+    # still be an older commit of another branch: this does not prove a fork.
+    NOT_FOUND = "not_found"
+    UNKNOWN = "unknown"  # the check failed
+
+
 class Source(ContractModel):
     """Which version was checked. The link of the request can name a branch, which
     moves, and a branch name can contain "/": this is what the link meant."""
@@ -49,6 +61,10 @@ class Source(ContractModel):
     repo: str
     folder: str  # "" for the whole repository
     commit: str = Field(pattern="^[0-9a-f]{40}$")
+    # Must stay the last field: app.main fills it in for each request, because it
+    # depends on the link and on the day, and the rest of a report does not.
+    # POST /analyze always sends a value. null: nobody checked, as in the CLI.
+    commit_origin: CommitOrigin | None = None
 
 
 class AnalyzeResponse(ContractModel):

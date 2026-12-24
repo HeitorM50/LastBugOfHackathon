@@ -36,7 +36,13 @@ import {
   VERDICTS,
 } from "./report";
 import { exampleHref, parseRoute, reportHref } from "./route";
-import type { Action, AnalyzeResponse, Source, Verdict } from "./types";
+import type {
+  Action,
+  AnalyzeResponse,
+  CommitOrigin,
+  Source,
+  Verdict,
+} from "./types";
 
 const action = (over: Partial<Action> = {}): Action => ({
   type: "network_access",
@@ -59,10 +65,14 @@ const response = (over: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
   ...over,
 });
 
-const html = (report: AnalyzeResponse, example = false) => {
+const html = (
+  report: AnalyzeResponse,
+  example = false,
+  link = "https://github.com/owner/repo",
+) => {
   const scene = {
     kind: "done",
-    link: "https://github.com/owner/repo",
+    link,
     example,
     report,
     pick: firstPick(report),
@@ -144,6 +154,7 @@ const source = (over: Partial<Source> = {}): Source => ({
   repo: "kit",
   folder: "skills/tidy",
   commit: COMMIT,
+  commit_origin: "repository",
   ...over,
 });
 
@@ -185,6 +196,62 @@ describe("versionLink", () => {
     { folder: "x".repeat(2000) },
   ])("refuses %j", (over) => {
     expect(versionLink(source(over))).toBeNull();
+  });
+});
+
+describe("the origin of the commit", () => {
+  const at = (ref: string) =>
+    `https://github.com/octo/kit/tree/${ref}/skills/tidy`;
+  const page = (
+    commit_origin: CommitOrigin | null,
+    ref: string,
+    verdict: Verdict = "matches",
+  ) =>
+    html(
+      response({ verdict, source: source({ commit_origin }) }),
+      false,
+      at(ref),
+    );
+  const NOT_FOUND = "This version may not be from octo/kit.";
+  const UNKNOWN = "We could not check if this version is from octo/kit.";
+
+  it("says nothing of a commit of the repository, or of a branch", () => {
+    const normal = page("repository", "main");
+    expect(normal).not.toMatch(/may not be from|could not check if|fork/);
+    expect(page("repository", COMMIT)).toBe(normal);
+    // An older API, and a link that names no commit.
+    expect(page(null, "main")).toBe(normal);
+    expect(page(null, "feature")).toBe(normal);
+  });
+
+  it("warns at the top, before the promise, and explains by the name", () => {
+    const text = page("not_found", COMMIT, "contradicts");
+    expect(text.indexOf("Contradicts the promise")).toBeLessThan(
+      text.indexOf(NOT_FOUND),
+    );
+    expect(text.indexOf(NOT_FOUND)).toBeLessThan(text.indexOf("Do things"));
+    expect(text).toContain("It can be an older commit of another branch");
+    expect(text).toContain("Do not install");
+  });
+
+  it("does not say that a commit was not found if nobody looked", () => {
+    const text = page("unknown", COMMIT);
+    expect(text).toContain(UNKNOWN);
+    expect(text).not.toMatch(/may not be from|not in the main branch/);
+  });
+
+  it.each([COMMIT, "0123456", "0123ABC", "v1-0-g0123456", "refs/pull/1/head"])(
+    "is not fine if an older API did not check %s",
+    (ref) => {
+      expect(page(null, ref)).toContain(UNKNOWN);
+      const older = html(response({ source: null }), false, at(ref));
+      expect(older).toContain(UNKNOWN);
+    },
+  );
+
+  it("is never shown for a made-up example", () => {
+    const report = response({ source: source({ commit_origin: "not_found" }) });
+    expect(html(report, true, at(COMMIT))).not.toMatch(/octo\/kit|fork/);
   });
 });
 

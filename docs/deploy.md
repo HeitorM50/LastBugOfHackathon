@@ -34,6 +34,8 @@ To deploy from the start, the API goes first, because each part needs the addres
 
 4. **Check.** Open the site and analyze `https://github.com/anthropics/skills/tree/main/skills/pdf`. If it says "Partial check", the Gemini key is missing or out of quota. If it says that the server did not answer, compare `CORS_ORIGINS` and `VITE_API_URL` with the two addresses.
 
+When both parts change, deploy the API first. The site works with an older API, but then it says "could not check" on every link that names a commit.
+
 A merge does not update the site: run `npx vercel deploy --prod` again. A new `VITE_API_URL` also needs it. Preview addresses of Vercel can't call the API, because only the address in `CORS_ORIGINS` can.
 
 The free plan of Render has 512 MB of memory and 0.1 CPU, and sleeps after 15 minutes without requests. The next visitor waits about a minute, and the site says so.
@@ -41,6 +43,7 @@ The free plan of Render has 512 MB of memory and 0.1 CPU, and sleeps after 15 mi
 ## Limits of the server
 
 - A full report is kept in memory by repository, folder and commit (at most 200 reports and 16 MB), and the commit of a link is asked from GitHub every time. Reports without the AI, reports with a failed download and errors are not kept. A restart empties the cache, so the link of a report then runs a new analysis of the same commit, and the AI part can differ a little.
+- A link that names a commit, like the link of a report, is checked against the repository, because GitHub also shows commits of forks at its address. It takes one more API call, and for a commit outside of the default branch also one request for the list of branches and tags, which is not an API call. The result is kept for 10 minutes, apart from the report. If GitHub does not answer in a few seconds, the report comes with "could not check". Links to a branch or tag take no extra call.
 - Requests for the same commit at the same time share one analysis.
 - Two analyses run at once. Six more can wait up to 20 s for a place, and then the answer is 503.
 - One visitor address can start 20 new analyses and make 120 requests in 10 minutes, and then gets 429 with `Retry-After`. On Render the address is read from `CF-Connecting-IP`; `X-Forwarded-For` can be forged and is not used. Addresses stay in memory only.

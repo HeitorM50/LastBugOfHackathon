@@ -102,6 +102,28 @@ export function versionLink(source: Source): string | null {
   }
 }
 
+const HASH = /^(.*-g)?[0-9a-f]{4,40}$/i; // "-g": git also takes v1.0-2-g<hash>
+
+/** What to say of the origin of a checked commit, or null if nothing is wrong. */
+export function originDoubt(
+  source: Source | null,
+  link: string,
+): { repository: string; found: "not_found" | "unknown" } | null {
+  const parsed = parseSkillLink(link);
+  if (!parsed.ok) return null;
+  // https: "" github.com owner repo tree branch folder
+  const [, , , owner, repo, , ref = "", next] = parsed.link.split("/");
+  const repository = `${owner}/${repo}`;
+  const origin = source?.commit_origin;
+  if (origin === "repository") return null;
+  if (origin) return { repository, found: origin };
+  // An older API does not say it, so a link that names a commit was not checked.
+  const named = decodeURIComponent(ref);
+  const isCommit =
+    HASH.test(named) || (/^(refs|pull)$/i.test(named) && next !== undefined);
+  return isCommit ? { repository, found: "unknown" } : null;
+}
+
 /** The last part of a link, to name a skill before its report arrives. */
 export function skillName(link: string): string {
   const parsed = parseSkillLink(link);

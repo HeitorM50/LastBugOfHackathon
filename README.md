@@ -115,7 +115,7 @@ curl http://127.0.0.1:8410/analyze -H 'Content-Type: application/json' \
   -d '{"link": "https://github.com/anthropics/skills/tree/main/skills/pdf"}'
 ```
 
-`GET /health` answers when the server is up. `source` in the answer says which version was checked: owner, repository, folder and full commit. The result is only for that commit, and a link with it as the branch (`/tree/<commit>/<folder>`) checks it again. Without a key the API still answers, with the rules only and `"ai_ran": false`. Run a single uvicorn worker, because the limits are per process.
+`GET /health` answers when the server is up. `source` in the answer says which version was checked: owner, repository, folder and full commit. The result is only for that commit, and a link with it as the branch (`/tree/<commit>/<folder>`) checks it again. GitHub also shows commits of forks and pull requests at the address of the original repository, so `source.commit_origin` says if the commit belongs to it: `repository` (the link names a branch or tag, or the commit was found), `not_found` (not in the default branch, and not the latest commit of a branch or tag) or `unknown` (the check failed). `not_found` does not prove a fork: it can be an older commit of another branch. The command line does not check this and gives `null`. Without a key the API still answers, with the rules only and `"ai_ran": false`. Run a single uvicorn worker, because the limits are per process.
 
 No file from an analyzed skill is ever executed.
 

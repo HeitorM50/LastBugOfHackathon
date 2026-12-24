@@ -27,6 +27,7 @@ EXAMPLE = {
         "repo": "kit",
         "folder": "skills/markdown-kit",
         "commit": "c" * 40,
+        "commit_origin": "repository",
     },
 }
 
@@ -105,6 +106,16 @@ def test_ai_ran_is_required():
     del data["ai_ran"]
 
     with pytest.raises(ValidationError, match="ai_ran"):
+        AnalyzeResponse.model_validate(data)
+
+
+def test_the_origin_of_the_commit_can_be_missing_but_not_invented():
+    data = example()
+    del data["source"]["commit_origin"]
+    assert AnalyzeResponse.model_validate(data).source.commit_origin is None
+
+    data["source"]["commit_origin"] = "fork"
+    with pytest.raises(ValidationError, match="commit_origin"):
         AnalyzeResponse.model_validate(data)
 
 

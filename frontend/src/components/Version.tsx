@@ -1,18 +1,51 @@
 import { useEffect, useRef, useState } from "react";
-import { versionLink } from "../link";
+import { versionLink, type originDoubt } from "../link";
 import { revealHidden } from "../report";
 import { addressOf, reportHref } from "../route";
 import type { Source } from "../types";
 
 const SHORT_COMMIT = 7; // as GitHub shows it
 
+type Doubt = NonNullable<ReturnType<typeof originDoubt>>;
+
+/** At the top of the report, by the name of the skill. It accuses nobody. */
+export function OriginWarning({ repository, found }: Doubt) {
+  return (
+    <p className="origin">
+      <strong>
+        {found === "not_found"
+          ? `This version may not be from ${repository}.`
+          : `We could not check if this version is from ${repository}.`}
+      </strong>{" "}
+      {found === "not_found"
+        ? "We did not find it in the main branch."
+        : "GitHub can also show other people’s copies at this address."}
+    </p>
+  );
+}
+
+/** Why, with what is known and what is not. */
+function OriginReason({ repository, found }: Doubt) {
+  return (
+    <p>
+      {found === "not_found"
+        ? `This commit is not in the main branch of ${repository}, and it is not the latest one of another branch or a tag. It can be an older commit of another branch, or come from a fork or a pull request.`
+        : `SkillGap could not check if this commit is in ${repository}. It can also come from a fork or a pull request.`}{" "}
+      GitHub shows those at the same address, even if the owners never accepted
+      them.
+    </p>
+  );
+}
+
 /** What was checked, and a link to send. Nothing if the API did not say it. */
 export function Version({
   source,
   example,
+  doubt,
 }: {
   source: Source | null;
   example: string | null; // the address of a made-up example in this site
+  doubt: Doubt | null;
 }) {
   if (example) {
     return (
@@ -35,6 +68,7 @@ export function Version({
         <p className="link">
           {revealHidden([owner, repo, folder].filter(Boolean).join("/"))}
         </p>
+        {doubt && <OriginReason {...doubt} />}
         <p>
           SkillGap checked{" "}
           <a href={link} target="_blank" rel="noopener noreferrer">

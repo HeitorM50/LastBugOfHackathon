@@ -13,6 +13,9 @@ again; what still cannot be obtained is reported in `skipped`.
 When the link is to a folder and the repository is over the limits, no archive is
 used: the files of that folder are downloaded one by one from the same commit,
 and the limits apply to the folder.
+
+GitHub shares commits between a repository and its forks, so an address with a
+commit does not prove whose commit it is. check_commit looks for it.
 """
 
 import hashlib
@@ -29,6 +32,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
+from app.schemas import CommitOrigin
+
 # Limits apply to the whole repository. A link to a folder of a repository over them
 # is still read, with the same limits applied to the folder.
 MAX_BYTES = 20 * 1024 * 1024  # compressed download, and total of extracted files
@@ -42,6 +47,8 @@ MAX_TAR_OVERHEAD = 16 * 1024 * 1024
 
 TIMEOUT = httpx.Timeout(10.0)  # per network operation
 DEADLINE_SECONDS = 60.0  # whole fetch, so a slow trickle cannot hang it
+CHECK_TIMEOUT = httpx.Timeout(4.0)  # the same two, for check_commit: a report waits
+CHECK_SECONDS = 8.0
 MAX_REDIRECTS = 3
 MAX_REF_SEGMENTS = 5  # how far to look for a branch name containing "/"
 MAX_LINK_LENGTH = 2000
@@ -50,6 +57,9 @@ _API_HOST = "api.github.com"  # the only host that ever receives the token
 _RAW_HOST = "raw.githubusercontent.com"
 _REDIRECT_HOST = "codeload.github.com"
 _SHA = re.compile(r"[0-9a-f]{40}")
+# Can lead to a commit outside of the repository's branches and tags: refs/pull/1/head,
+# and what git reads as an expression, which a branch or tag name cannot hold.
+_NOT_A_NAME = re.compile(r"(refs|pull)/|.*([\x00-\x20~^:?*\[\\]|\.\.|@\{)", re.DOTALL | re.I)
 _TOKEN = re.compile(r"[\x21-\x7e]+")
 _OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 _REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
@@ -140,6 +150,112 @@ def resolve_link(link: str, *, client: httpx.Client | None = None) -> Target:
     else:
         found = _resolve(parsed, client, deadline)
     return Target(parsed.owner, parsed.repo, *found)
+
+
+def names_commit(target: Target) -> bool:
+    """Whether the link names a commit, and not a branch or tag of the repository.
+
+    The answer of GitHub gives a hash away in any disguise: a short one, or
+    "anything-0-g<hash>", which git also takes. A branch with such a name only
+    costs a check that it passes.
+    """
+    hashes = re.findall(r"[0-9a-f]{4,}", target.ref.lower())
+    return _NOT_A_NAME.match(target.ref) is not None or any(
+        target.commit.startswith(part) for part in hashes
+    )
+
+
+def check_commit(target: Target, *, client: httpx.Client | None = None) -> CommitOrigin:
+    """Look for the commit in the repository. One API call, and never an error.
+
+    A commit outside of the default branch takes one more request, for the list of
+    branches and tags. It uses the git protocol, which is not in the API's limit.
+    """
+    if client is None:
+        with httpx.Client() as own_client:
+            return check_commit(target, client=own_client)
+    deadline = time.monotonic() + CHECK_SECONDS
+    try:
+        if _in_default_branch(client, target, deadline) or _is_tip(client, target, deadline):
+            return CommitOrigin.REPOSITORY
+    except FetchError:
+        return CommitOrigin.UNKNOWN
+    return CommitOrigin.NOT_FOUND
+
+
+def _in_default_branch(client: httpx.Client, target: Target, deadline: float) -> bool:
+    # The list of changed files, which can be long, is only on the first page.
+    body = _call_api(
+        client,
+        f"/repos/{target.owner}/{target.repo}/compare/HEAD...{target.commit}?per_page=1&page=2",
+        "application/vnd.github+json",
+        deadline,
+        missing=(404,),  # the two have no commit in common
+        timeout=CHECK_TIMEOUT,
+    )
+    if body is None:
+        return False
+    try:
+        status = json.loads(body)["status"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        status = None
+    if status in ("behind", "identical"):
+        return True
+    if status in ("ahead", "diverged"):
+        return False
+    raise DownloadError("GitHub sent an unexpected answer.")
+
+
+def _packet(line: bytes) -> bytes:
+    return b"%04x" % (len(line) + 4) + line
+
+
+# https://git-scm.com/docs/protocol-v2: what "git ls-remote" sends.
+_LIST_REFS = (
+    _packet(b"command=ls-refs\n")
+    + b"0001"
+    + _packet(b"peel\n")  # the commit of an annotated tag, too
+    + _packet(b"ref-prefix refs/heads/\n")
+    + _packet(b"ref-prefix refs/tags/\n")
+    + b"0000"
+)
+
+
+def _is_tip(client: httpx.Client, target: Target, deadline: float) -> bool:
+    """Whether it is the latest commit of a branch, or the commit of a tag."""
+    _check_deadline(deadline)
+    kind = "application/x-git-upload-pack"
+    headers = _headers(f"{kind}-result")
+    headers |= {"Content-Type": f"{kind}-request", "Git-Protocol": "version=2"}
+    try:
+        with client.stream(
+            "POST",
+            f"https://github.com/{target.owner}/{target.repo}.git/git-upload-pack",
+            content=_LIST_REFS,
+            headers=headers,
+            follow_redirects=False,
+            timeout=CHECK_TIMEOUT,
+        ) as response:
+            if response.status_code != 200:
+                raise DownloadError(f"GitHub answered with status {response.status_code}.")
+            too_big = LimitExceededError("The repository has too many branches and tags.")
+            body = _read_body(response, deadline, MAX_API_BYTES, too_big)
+    except httpx.HTTPError:
+        raise DownloadError("Could not reach GitHub. Try again.") from None
+
+    commit = target.commit.encode()
+    at = 0
+    while (size := body[at : at + 4]) != b"0000":  # the end of a complete list
+        if not re.fullmatch(rb"[0-9a-f]{4}", size) or int(size, 16) <= 4:
+            raise DownloadError("GitHub sent an unexpected answer.")
+        # "<hash> <name>", and " peeled:<hash>" for an annotated tag.
+        ref, name, *more = body[at + 4 : at + int(size, 16)].split() + [b"", b""]
+        # A server may list more than what was asked for, like refs/pull/.
+        if name.startswith((b"refs/heads/", b"refs/tags/")):
+            if commit == ref or b"peeled:" + commit in more:
+                return True
+        at += int(size, 16)
+    return False
 
 
 def fetch_skill(
@@ -302,7 +418,13 @@ def _resolve(link: _Link, client: httpx.Client, deadline: float) -> tuple[str, s
 
 
 def _call_api(
-    client: httpx.Client, path: str, accept: str, deadline: float
+    client: httpx.Client,
+    path: str,
+    accept: str,
+    deadline: float,
+    # 422: unknown ref. 409: empty repository.
+    missing: tuple[int, ...] = (404, 409, 422),
+    timeout: httpx.Timeout = TIMEOUT,
 ) -> bytes | None:
     """GET from the GitHub API, or None if not found. Redirects are never followed."""
     headers = _headers(accept)
@@ -320,7 +442,7 @@ def _call_api(
             f"https://{_API_HOST}{path}",
             headers=headers,
             follow_redirects=False,
-            timeout=TIMEOUT,
+            timeout=timeout,
         ) as response:
             status = response.status_code
             if status == 200:
@@ -330,8 +452,7 @@ def _call_api(
                     MAX_API_BYTES,
                     LimitExceededError("The repository's file list is too large."),
                 )
-            # 422: unknown ref. 409: empty repository.
-            if status in (404, 409, 422):
+            if status in missing:
                 return None
             if status == 429 or (
                 status == 403
