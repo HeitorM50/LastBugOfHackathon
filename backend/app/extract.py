@@ -19,6 +19,7 @@ from collections import ChainMap
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from app.extract_config import analyze_config
 from app.extract_js import analyze_js
 from app.extract_shell import analyze_shell
 from app.patterns import (
@@ -53,6 +54,9 @@ def extract_actions(files: dict[str, bytes]) -> Extraction:
     for path in sorted(files):
         try:
             actions, complete = _analyze_file(path, files[path])
+            if complete:  # hooks, install scripts and others that run on their own
+                automatic, complete = analyze_config(path, files)
+                actions = actions + automatic
         except Exception:  # hostile input (deep nesting, odd codecs) must not crash
             actions, complete = [], False
         for action in actions:
