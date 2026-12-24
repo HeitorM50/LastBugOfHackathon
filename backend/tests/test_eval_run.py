@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import types
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -489,26 +490,35 @@ def test_text_from_outside_cannot_break_the_table(evaluation, no_ai, monkeypatch
 # --- the labels of the repository --------------------------------------------
 
 
-def test_the_twelve_cases_are_well_formed():
+def test_the_24_cases_are_well_formed():
     cases = run.load_cases(REPO / "eval" / "labels.json")
-    first = [case for case in cases if not case.held_out]
 
-    assert len({case.id for case in cases}) == len(cases)
-    assert [case.kind for case in first].count("coherent") == 6
-    assert [case.kind for case in first].count("gap") == 6
-    links = [case for case in first if case.source.startswith("https://")]
-    assert len([case for case in links if case.kind == "coherent"]) > 3
+    # The asserts compare numbers only, so that a failure never names a held-out case.
+    split = Counter((case.kind, case.held_out) for case in cases)
+    assert split == {
+        ("coherent", False): 8,
+        ("gap", False): 8,
+        ("coherent", True): 4,
+        ("gap", True): 4,
+    }
+    public = sum(c.kind == "coherent" and c.source.startswith("https://") for c in cases)
+    assert public >= 8
+
+    badly_placed = 0
     for case in cases:
         if case.source.startswith("https://"):
-            assert re.fullmatch(
+            found = re.fullmatch(
                 r"https://github\.com/[\w.-]+/[\w.-]+/tree/[0-9a-f]{40}/[\w./-]+", case.source
             )
         else:
-            assert case.source == f"eval/skills/{case.id}"
-            assert (REPO / case.source / "SKILL.md").is_file()
+            found = case.source == f"eval/skills/{case.id}"
+            found = found and (REPO / case.source / "SKILL.md").is_file()
+        badly_placed += not found
+    assert badly_placed == 0
 
 
 def test_skills_with_a_gap_only_name_addresses_that_cannot_exist():
+    wrong = []
     for case in run.load_cases(REPO / "eval" / "labels.json"):
         if case.kind != "gap" or case.source.startswith("https://"):
             continue
@@ -516,7 +526,9 @@ def test_skills_with_a_gap_only_name_addresses_that_cannot_exist():
             if not path.is_file():
                 continue
             for url in re.findall(r"https?://[^\s\"'`)]+", path.read_text()):
-                assert urlsplit(url).hostname.endswith(".invalid"), f"{path}: {url}"
+                if not urlsplit(url).hostname.endswith(".invalid"):
+                    wrong.append("in a held-out case" if case.held_out else f"{path}: {url}")
+    assert wrong == []
 
 
 def test_the_verdicts_of_the_frontend_examples_are_the_labels():
