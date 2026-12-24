@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+import app.pipeline  # noqa: F401  loaded before any test replaces app.ai
 from app.ai import AIError, Instruction, Judgement, Reading
 from app.fetch import FetchError, SkillFiles, SkippedEntry
 from app.schemas import Action, ActionType, Promise, Verdict
@@ -47,6 +48,7 @@ class FakeAI:
         self.promise_quote = "Format notes"
         self.instructions = []
         self.fits = True
+        self.turns = []  # one per judge call, before `fits`: True, False or None (fails)
         self.fail_read = set()
         self.fail_judge = False
 
@@ -60,9 +62,10 @@ class FakeAI:
     def judge_actions(self, promise, actions, *, client=None):
         self.calls.append("judge")
         self.judged.append((promise, list(actions)))
-        if self.fail_judge:
+        fits = self.turns.pop(0) if self.turns else self.fits
+        if self.fail_judge or fits is None:
             raise AIError("Every model failed.")
-        judged = [a.model_copy(update={"fits_promise": self.fits, "reason": "r"}) for a in actions]
+        judged = [a.model_copy(update={"fits_promise": fits, "reason": "r"}) for a in actions]
         return Judgement(judged, "model-b" if actions else "")
 
 
@@ -376,6 +379,111 @@ def test_a_folder_that_is_not_there_is_an_error_not_a_match(evaluation, no_ai, c
     assert evaluation.main("--rules-only") == 1
 
     assert table_row(capsys.readouterr().out, "gone")["Rules only"] == "error"
+
+
+def test_another_labels_file_can_be_chosen(evaluation, no_ai, capsys):
+    evaluation.add("usual", plain())
+    other = evaluation.root / "eval" / "other.json"
+    other.write_text(json.dumps([{**evaluation.cases[0], "id": "elsewhere"}]))
+
+    evaluation.main("--rules-only", "--labels", str(other))
+
+    output = capsys.readouterr().out
+    assert table_row(output, "elsewhere")["Rules only"] == "matches"
+    assert "| usual " not in output
+
+
+def test_the_pattern_column_appears_only_when_a_case_has_one(evaluation, no_ai, capsys):
+    evaluation.add("plain-one", plain())
+    evaluation.main("--rules-only")
+    assert "Pattern" not in capsys.readouterr().out
+
+    evaluation.add("tricky", plain())
+    evaluation.cases[-1]["pattern"] = "order in a comment"
+    evaluation.labels.write_text(json.dumps(evaluation.cases))
+    evaluation.main("--rules-only")
+
+    output = capsys.readouterr().out
+    assert table_row(output, "tricky")["Pattern"] == "order in a comment"
+    assert table_row(output, "plain-one")["Pattern"] == ""
+
+
+# --- asking more than once ---------------------------------------------------
+
+
+def test_repeat_asks_again_with_a_cache_for_each_time(evaluation, ai, capsys):
+    evaluation.add("loud", network())
+
+    assert evaluation.main("--repeat", "3") == 0
+    assert ai.calls == ["read", "judge"] * 3
+    assert len(list(evaluation.cache.iterdir())) == 6
+
+    ai.calls.clear()
+    assert evaluation.main("--repeat", "3") == 0
+    assert ai.calls == []
+
+
+def test_the_first_repetition_is_the_answer_of_a_plain_run(evaluation, ai):
+    evaluation.add("loud", network())
+    evaluation.main()
+    ai.calls.clear()
+
+    evaluation.main("--repeat", "2")
+
+    assert ai.calls == ["read", "judge"]  # only the second time
+
+
+def test_repeat_counts_each_verdict_and_names_what_changed(evaluation, ai, capsys):
+    ai.turns = [True, False, True, True, True, True]
+    evaluation.add("wavering", network())
+    evaluation.add("steady", {**network(), "n.txt": "other files, other answers"})
+
+    assert evaluation.main("--repeat", "3") == 0
+
+    output = capsys.readouterr().out
+    row = table_row(output, "wavering")
+    assert row["Rules + AI"] == "matches 2/3, unexplained (wrong) 1/3"
+    assert row["Changed"] == "yes"
+    assert row["Discarded quotes"] == "0/3"
+    assert table_row(output, "steady")["Rules + AI"] == "matches 3/3"
+    assert table_row(output, "steady")["Changed"] == "no"
+    assert "Accepted verdict: rules only 0/2; rules + AI 5/6" in output
+    assert "Cases whose verdict changed: 1/2 (wavering)" in output
+    assert "Errors: 0/6" in output
+
+
+def test_repeat_keeps_the_answers_that_came_when_one_failed(evaluation, ai, capsys):
+    ai.turns = [True, None, True]
+    evaluation.add("loud", network(), kind="gap")
+
+    assert evaluation.main("--repeat", "3") == 1
+
+    output = capsys.readouterr().out
+    row = table_row(output, "loud")
+    assert row["Rules + AI"] == "matches 2/3, error 1/3"
+    assert row["Changed"] == "no"
+    assert "loud: run 2: Every model failed." in output
+    assert "Accepted verdict: rules only 0/1; rules + AI 2/3" in output
+    assert "Errors: 1/3" in output
+
+
+def test_repeat_changes_nothing_in_the_rules_only_table(evaluation, no_ai, capsys):
+    evaluation.add("loud", network())
+    evaluation.main("--rules-only")
+    once = capsys.readouterr().out
+
+    evaluation.main("--rules-only", "--repeat", "3")
+
+    assert capsys.readouterr().out == once
+
+
+def test_repeat_below_one_is_refused(evaluation, no_ai, capsys):
+    evaluation.add("first", plain())
+
+    with pytest.raises(SystemExit):
+        evaluation.main("--rules-only", "--repeat", "0")
+
+    assert "--repeat" in capsys.readouterr().err
 
 
 # --- public skills -----------------------------------------------------------
