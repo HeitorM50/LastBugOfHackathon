@@ -31,6 +31,16 @@ curl http://127.0.0.1:8410/analyze -H 'Content-Type: application/json' \
 
 No file from an analyzed skill is ever executed.
 
+## Limits of the server
+
+- A full report is kept in memory by repository, folder and commit (at most 200 reports and 16 MB), and the commit of a link is asked from GitHub every time. Reports without the AI, reports with a failed download and errors are not kept. A restart empties the cache.
+- Requests for the same commit at the same time share one analysis.
+- Two analyses run at once. Six more can wait up to 20 s for a place, and then the answer is 503.
+- One visitor address can start 20 new analyses and make 120 requests in 10 minutes, and then gets 429 with `Retry-After`. On Render the address is read from `CF-Connecting-IP`; `X-Forwarded-For` can be forged and is not used. Addresses stay in memory only.
+- The log has one line per analysis with the seconds of each step and of each model, without links, file content or addresses.
+
+`backend/tests/load_20.py` runs 20 analyses in a row with a fake GitHub and a fake Gemini under the memory and CPU of Render's free plan. The steps are at the top of the file.
+
 ## Run the site
 
 From `frontend/`, with Node 22.12 or newer and the API running:
