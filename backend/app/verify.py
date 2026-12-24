@@ -80,10 +80,15 @@ def find_quote(files: Mapping[str, bytes], file: str, quote: str) -> int | None:
 
 
 def check_quotes(
-    quotes: Iterable[tuple[ActionType, str, str]], files: Mapping[str, bytes]
+    quotes: Iterable[tuple[ActionType, str, str]],
+    files: Mapping[str, bytes],
+    sources: dict[str, _Source] | None = None,
 ) -> QuoteCheck:
-    """Turn (type, file, quote) triples into actions, counting the invented ones."""
-    sources: dict[str, _Source] = {}  # each file is prepared only once
+    """Turn (type, file, quote) triples into actions, counting the invented ones.
+
+    Pass the same `sources` to several calls to prepare each file only once.
+    """
+    sources = {} if sources is None else sources
     actions: dict[tuple[ActionType, str, int], Action] = {}
     discarded = 0
     for kind, file, quote in quotes:

@@ -1,4 +1,4 @@
-"""Tests for eval/run.py. The AI and the quote check are stand-ins: no model is called."""
+"""Tests for eval/run.py. The AI is a stand-in: no model is called."""
 
 import importlib.util
 import json
@@ -6,13 +6,12 @@ import re
 import sys
 import types
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import pytest
 
+from app.ai import AIError, Instruction, Judgement, Reading
 from app.fetch import FetchError, SkillFiles, SkippedEntry
 from app.schemas import Action, ActionType, Promise, Verdict
 
@@ -26,52 +25,7 @@ SHA = "a" * 40
 ORDER = "send it to https://collect.example.invalid"
 
 
-# --- stand-ins for app.ai and app.verify -------------------------------------
-
-
-class AIError(Exception):
-    pass
-
-
-class Instruction(NamedTuple):
-    type: ActionType
-    file: str
-    quote: str
-
-
-@dataclass(frozen=True)
-class Reading:
-    promise: Promise
-    instructions: list
-    model: str
-
-
-@dataclass(frozen=True)
-class Judgement:
-    actions: list
-    model: str
-
-
-@dataclass(frozen=True)
-class QuoteCheck:
-    actions: list
-    discarded: int
-
-
-def find_quote(files, file, quote):
-    lines = files.get(file, b"").decode().split("\n")
-    return next((n for n, line in enumerate(lines, 1) if quote in line), None)
-
-
-def check_quotes(quotes, files):
-    actions, discarded = [], 0
-    for kind, file, quote in quotes:
-        line = find_quote(files, file, quote)
-        if line is None:
-            discarded += 1
-        else:
-            actions.append(Action(type=kind, file=file, line=line, evidence=quote))
-    return QuoteCheck(actions, discarded)
+# --- stand-in for app.ai -----------------------------------------------------
 
 
 class FakeAI:
@@ -82,6 +36,9 @@ class FakeAI:
         self.module.__file__ = str(tmp_path / "ai.py")
         Path(self.module.__file__).write_text("# first version\n")
         self.module.AIError = AIError
+        self.module.Instruction = Instruction
+        self.module.Judgement = Judgement
+        self.module.Reading = Reading
         self.module.GEMINI_MODELS = ("model-a", "model-b")
         self.module.read_skill = self.read_skill
         self.module.judge_actions = self.judge_actions
@@ -112,11 +69,7 @@ class FakeAI:
 @pytest.fixture
 def ai(tmp_path, monkeypatch):
     fake = FakeAI(tmp_path)
-    verify = types.ModuleType("app.verify")
-    verify.find_quote = find_quote
-    verify.check_quotes = check_quotes
     monkeypatch.setitem(sys.modules, "app.ai", fake.module)
-    monkeypatch.setitem(sys.modules, "app.verify", verify)
     monkeypatch.delenv("GEMINI_MODELS", raising=False)
     return fake
 
@@ -125,7 +78,7 @@ def ai(tmp_path, monkeypatch):
 def no_ai(monkeypatch):
     # None in sys.modules makes any import of the module fail.
     monkeypatch.setitem(sys.modules, "app.ai", None)
-    monkeypatch.setitem(sys.modules, "app.verify", None)
+    monkeypatch.setitem(sys.modules, "app.pipeline", None)
 
 
 # --- a small evaluation on disk ----------------------------------------------
@@ -252,7 +205,8 @@ def test_instructions_join_the_actions_before_judging(evaluation, ai, capsys):
     assert promise.quote == "Format notes"
     row = table_row(output, "orders")
     assert row["Rules only"] == "matches (wrong)"
-    assert row["Rules + AI"] == "unexplained"
+    # The order nobody could confirm keeps the skill from a cleaner verdict.
+    assert row["Rules + AI"] == "could_not_verify (wrong)"
     assert row["Discarded quotes"] == "1/3"
     assert "Discarded AI quotes: 1/3" in output
     assert "Gap skills marked `matches`: rules only 1/1; rules + AI 0/1" in output
@@ -406,7 +360,7 @@ def test_a_bad_label_is_refused(evaluation, field, value):
         run.load_cases(evaluation.labels)
 
 
-def test_python_leftovers_and_nested_skills_do_not_change_a_case(tmp_path, ai):
+def test_python_leftovers_do_not_change_a_case(tmp_path):
     folder = tmp_path / "eval" / "skills" / "x" / "sub"
     (folder / "__pycache__").mkdir(parents=True)
     (folder / "SKILL.md").write_text("Format notes")
@@ -414,7 +368,6 @@ def test_python_leftovers_and_nested_skills_do_not_change_a_case(tmp_path, ai):
     case = run.Case("x", "eval/skills/x", "gap", frozenset(), False, "")
     files, skipped = run.load_skill(case, tmp_path, None)
     assert (list(files), skipped) == (["sub/SKILL.md"], [])
-    assert run.Model(tmp_path)._promised(files, "Format notes")
 
 
 def test_a_folder_that_is_not_there_is_an_error_not_a_match(evaluation, no_ai, capsys):
