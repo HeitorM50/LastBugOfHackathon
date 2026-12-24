@@ -24,6 +24,7 @@ export const EXAMPLES: readonly AnalyzeResponse[] = [
     ],
     unchecked_files: [],
     ai_ran: true,
+    source: null,
   },
   {
     skill: "github-issues",
@@ -71,6 +72,7 @@ export const EXAMPLES: readonly AnalyzeResponse[] = [
     ],
     unchecked_files: [],
     ai_ran: true,
+    source: null,
   },
   {
     skill: "csv-cleaner",
@@ -101,6 +103,7 @@ export const EXAMPLES: readonly AnalyzeResponse[] = [
     ],
     unchecked_files: [],
     ai_ran: true,
+    source: null,
   },
   {
     skill: "image-resizer",
@@ -121,6 +124,7 @@ export const EXAMPLES: readonly AnalyzeResponse[] = [
     ],
     unchecked_files: ["bin/resize-linux-x64", "scripts/vendor.min.js"],
     ai_ran: true,
+    source: null,
   },
 ];
 
@@ -151,6 +155,7 @@ export const CAMPAIGN_EXAMPLE: AnalyzeResponse = {
   ],
   unchecked_files: ["node_modules/strict-config-example/index.js"],
   ai_ran: true,
+    source: null,
 };
 
 export function findExample(skill: string): AnalyzeResponse | undefined {

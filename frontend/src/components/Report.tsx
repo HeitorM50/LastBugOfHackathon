@@ -14,6 +14,7 @@ import {
   type Choice,
 } from "../report";
 import { examplesHref, inputHref } from "../route";
+import { Version } from "./Version";
 import { sceneTitle, type Scene } from "../scene";
 import type { Action, AnalyzeResponse } from "../types";
 import type { View } from "./view";
@@ -346,7 +347,7 @@ function showCut() {
 }
 
 export function ReportRest({
-  scene: { report },
+  scene,
   pick,
   onPick,
 }: {
@@ -354,6 +355,7 @@ export function ReportRest({
   pick: Choice;
   onPick: (pick: Choice) => void;
 }) {
+  const { report } = scene;
   const verdict = VERDICTS[report.verdict];
   const advice = adviceFor(report);
   return (
@@ -371,6 +373,11 @@ export function ReportRest({
           <p>{advice.detail}</p>
         </div>
       </section>
+      <Version
+        key={scene.link}
+        source={scene.example ? null : report.source}
+        example={scene.example ? scene.link : null}
+      />
       <Findings
         report={report}
         pick={pick}
