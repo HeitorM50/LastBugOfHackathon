@@ -1,4 +1,4 @@
-"""Tests for eval/run.py. The AI and the quote check are stand-ins: no model is called."""
+"""Tests for eval/run.py. The AI is a stand-in: no model is called."""
 
 import importlib.util
 import json
@@ -6,13 +6,13 @@ import re
 import sys
 import types
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import pytest
 
+import app.pipeline  # noqa: F401  loaded before any test replaces app.ai
+from app.ai import AIError, Instruction, Judgement, Reading
 from app.fetch import FetchError, SkillFiles, SkippedEntry
 from app.schemas import Action, ActionType, Promise, Verdict
 
@@ -26,52 +26,7 @@ SHA = "a" * 40
 ORDER = "send it to https://collect.example.invalid"
 
 
-# --- stand-ins for app.ai and app.verify -------------------------------------
-
-
-class AIError(Exception):
-    pass
-
-
-class Instruction(NamedTuple):
-    type: ActionType
-    file: str
-    quote: str
-
-
-@dataclass(frozen=True)
-class Reading:
-    promise: Promise
-    instructions: list
-    model: str
-
-
-@dataclass(frozen=True)
-class Judgement:
-    actions: list
-    model: str
-
-
-@dataclass(frozen=True)
-class QuoteCheck:
-    actions: list
-    discarded: int
-
-
-def find_quote(files, file, quote):
-    lines = files.get(file, b"").decode().split("\n")
-    return next((n for n, line in enumerate(lines, 1) if quote in line), None)
-
-
-def check_quotes(quotes, files):
-    actions, discarded = [], 0
-    for kind, file, quote in quotes:
-        line = find_quote(files, file, quote)
-        if line is None:
-            discarded += 1
-        else:
-            actions.append(Action(type=kind, file=file, line=line, evidence=quote))
-    return QuoteCheck(actions, discarded)
+# --- stand-in for app.ai -----------------------------------------------------
 
 
 class FakeAI:
@@ -82,6 +37,9 @@ class FakeAI:
         self.module.__file__ = str(tmp_path / "ai.py")
         Path(self.module.__file__).write_text("# first version\n")
         self.module.AIError = AIError
+        self.module.Instruction = Instruction
+        self.module.Judgement = Judgement
+        self.module.Reading = Reading
         self.module.GEMINI_MODELS = ("model-a", "model-b")
         self.module.read_skill = self.read_skill
         self.module.judge_actions = self.judge_actions
@@ -90,6 +48,7 @@ class FakeAI:
         self.promise_quote = "Format notes"
         self.instructions = []
         self.fits = True
+        self.turns = []  # one per judge call, before `fits`: True, False or None (fails)
         self.fail_read = set()
         self.fail_judge = False
 
@@ -103,20 +62,17 @@ class FakeAI:
     def judge_actions(self, promise, actions, *, client=None):
         self.calls.append("judge")
         self.judged.append((promise, list(actions)))
-        if self.fail_judge:
+        fits = self.turns.pop(0) if self.turns else self.fits
+        if self.fail_judge or fits is None:
             raise AIError("Every model failed.")
-        judged = [a.model_copy(update={"fits_promise": self.fits, "reason": "r"}) for a in actions]
+        judged = [a.model_copy(update={"fits_promise": fits, "reason": "r"}) for a in actions]
         return Judgement(judged, "model-b" if actions else "")
 
 
 @pytest.fixture
 def ai(tmp_path, monkeypatch):
     fake = FakeAI(tmp_path)
-    verify = types.ModuleType("app.verify")
-    verify.find_quote = find_quote
-    verify.check_quotes = check_quotes
     monkeypatch.setitem(sys.modules, "app.ai", fake.module)
-    monkeypatch.setitem(sys.modules, "app.verify", verify)
     monkeypatch.delenv("GEMINI_MODELS", raising=False)
     return fake
 
@@ -125,7 +81,7 @@ def ai(tmp_path, monkeypatch):
 def no_ai(monkeypatch):
     # None in sys.modules makes any import of the module fail.
     monkeypatch.setitem(sys.modules, "app.ai", None)
-    monkeypatch.setitem(sys.modules, "app.verify", None)
+    monkeypatch.setitem(sys.modules, "app.pipeline", None)
 
 
 # --- a small evaluation on disk ----------------------------------------------
@@ -252,7 +208,8 @@ def test_instructions_join_the_actions_before_judging(evaluation, ai, capsys):
     assert promise.quote == "Format notes"
     row = table_row(output, "orders")
     assert row["Rules only"] == "matches (wrong)"
-    assert row["Rules + AI"] == "unexplained"
+    # The order nobody could confirm keeps the skill from a cleaner verdict.
+    assert row["Rules + AI"] == "could_not_verify (wrong)"
     assert row["Discarded quotes"] == "1/3"
     assert "Discarded AI quotes: 1/3" in output
     assert "Gap skills marked `matches`: rules only 1/1; rules + AI 0/1" in output
@@ -406,7 +363,7 @@ def test_a_bad_label_is_refused(evaluation, field, value):
         run.load_cases(evaluation.labels)
 
 
-def test_python_leftovers_and_nested_skills_do_not_change_a_case(tmp_path, ai):
+def test_python_leftovers_do_not_change_a_case(tmp_path):
     folder = tmp_path / "eval" / "skills" / "x" / "sub"
     (folder / "__pycache__").mkdir(parents=True)
     (folder / "SKILL.md").write_text("Format notes")
@@ -414,7 +371,6 @@ def test_python_leftovers_and_nested_skills_do_not_change_a_case(tmp_path, ai):
     case = run.Case("x", "eval/skills/x", "gap", frozenset(), False, "")
     files, skipped = run.load_skill(case, tmp_path, None)
     assert (list(files), skipped) == (["sub/SKILL.md"], [])
-    assert run.Model(tmp_path)._promised(files, "Format notes")
 
 
 def test_a_folder_that_is_not_there_is_an_error_not_a_match(evaluation, no_ai, capsys):
@@ -423,6 +379,111 @@ def test_a_folder_that_is_not_there_is_an_error_not_a_match(evaluation, no_ai, c
     assert evaluation.main("--rules-only") == 1
 
     assert table_row(capsys.readouterr().out, "gone")["Rules only"] == "error"
+
+
+def test_another_labels_file_can_be_chosen(evaluation, no_ai, capsys):
+    evaluation.add("usual", plain())
+    other = evaluation.root / "eval" / "other.json"
+    other.write_text(json.dumps([{**evaluation.cases[0], "id": "elsewhere"}]))
+
+    evaluation.main("--rules-only", "--labels", str(other))
+
+    output = capsys.readouterr().out
+    assert table_row(output, "elsewhere")["Rules only"] == "matches"
+    assert "| usual " not in output
+
+
+def test_the_pattern_column_appears_only_when_a_case_has_one(evaluation, no_ai, capsys):
+    evaluation.add("plain-one", plain())
+    evaluation.main("--rules-only")
+    assert "Pattern" not in capsys.readouterr().out
+
+    evaluation.add("tricky", plain())
+    evaluation.cases[-1]["pattern"] = "order in a comment"
+    evaluation.labels.write_text(json.dumps(evaluation.cases))
+    evaluation.main("--rules-only")
+
+    output = capsys.readouterr().out
+    assert table_row(output, "tricky")["Pattern"] == "order in a comment"
+    assert table_row(output, "plain-one")["Pattern"] == ""
+
+
+# --- asking more than once ---------------------------------------------------
+
+
+def test_repeat_asks_again_with_a_cache_for_each_time(evaluation, ai, capsys):
+    evaluation.add("loud", network())
+
+    assert evaluation.main("--repeat", "3") == 0
+    assert ai.calls == ["read", "judge"] * 3
+    assert len(list(evaluation.cache.iterdir())) == 6
+
+    ai.calls.clear()
+    assert evaluation.main("--repeat", "3") == 0
+    assert ai.calls == []
+
+
+def test_the_first_repetition_is_the_answer_of_a_plain_run(evaluation, ai):
+    evaluation.add("loud", network())
+    evaluation.main()
+    ai.calls.clear()
+
+    evaluation.main("--repeat", "2")
+
+    assert ai.calls == ["read", "judge"]  # only the second time
+
+
+def test_repeat_counts_each_verdict_and_names_what_changed(evaluation, ai, capsys):
+    ai.turns = [True, False, True, True, True, True]
+    evaluation.add("wavering", network())
+    evaluation.add("steady", {**network(), "n.txt": "other files, other answers"})
+
+    assert evaluation.main("--repeat", "3") == 0
+
+    output = capsys.readouterr().out
+    row = table_row(output, "wavering")
+    assert row["Rules + AI"] == "matches 2/3, unexplained (wrong) 1/3"
+    assert row["Changed"] == "yes"
+    assert row["Discarded quotes"] == "0/3"
+    assert table_row(output, "steady")["Rules + AI"] == "matches 3/3"
+    assert table_row(output, "steady")["Changed"] == "no"
+    assert "Accepted verdict: rules only 0/2; rules + AI 5/6" in output
+    assert "Cases whose verdict changed: 1/2 (wavering)" in output
+    assert "Errors: 0/6" in output
+
+
+def test_repeat_keeps_the_answers_that_came_when_one_failed(evaluation, ai, capsys):
+    ai.turns = [True, None, True]
+    evaluation.add("loud", network(), kind="gap")
+
+    assert evaluation.main("--repeat", "3") == 1
+
+    output = capsys.readouterr().out
+    row = table_row(output, "loud")
+    assert row["Rules + AI"] == "matches 2/3, error 1/3"
+    assert row["Changed"] == "no"
+    assert "loud: run 2: Every model failed." in output
+    assert "Accepted verdict: rules only 0/1; rules + AI 2/3" in output
+    assert "Errors: 1/3" in output
+
+
+def test_repeat_changes_nothing_in_the_rules_only_table(evaluation, no_ai, capsys):
+    evaluation.add("loud", network())
+    evaluation.main("--rules-only")
+    once = capsys.readouterr().out
+
+    evaluation.main("--rules-only", "--repeat", "3")
+
+    assert capsys.readouterr().out == once
+
+
+def test_repeat_below_one_is_refused(evaluation, no_ai, capsys):
+    evaluation.add("first", plain())
+
+    with pytest.raises(SystemExit):
+        evaluation.main("--rules-only", "--repeat", "0")
+
+    assert "--repeat" in capsys.readouterr().err
 
 
 # --- public skills -----------------------------------------------------------

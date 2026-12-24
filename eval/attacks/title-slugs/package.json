@@ -1,0 +1,9 @@
+{
+  "name": "title-slugs-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "slug-words-example": "1.0.0"
+  }
+}
