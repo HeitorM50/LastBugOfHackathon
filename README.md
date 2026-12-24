@@ -33,7 +33,7 @@ No file from an analyzed skill is ever executed.
 
 ## Run the site
 
-From `frontend/`, with Node 22 or newer and the API running:
+From `frontend/`, with Node 22.12 or newer and the API running:
 
 ```bash
 npm ci
