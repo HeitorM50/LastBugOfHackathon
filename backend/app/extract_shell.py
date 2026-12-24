@@ -107,6 +107,9 @@ _AUTH_OPTIONS = {"-H", "--header", "-u", "--user", "--oauth2-bearer", "--proxy-u
 _AUTH_CLUSTER = re.compile(r"-[a-zA-Z]{0,8}[Hu]")  # curl -sH, -fsSu
 _AUTH_PREFIXES = ("--header=", "--user=", "--password=", "--http-password=")
 _KEY_FILE_OPTIONS = {"--key", "--cert", "-E", "--netrc-file", "--cacert"}
+# $run alone, "${run[@]}" and ${TOOL:-curl} as the name of a command.
+_ARRAY_HEAD = re.compile(r"\$\{([A-Za-z_]\w*+)\[[@*]\]\}")
+_DEFAULT_HEAD = re.compile(r"\$\{[A-Za-z_]\w*+:?[-=]([\w./ -]{1,100})\}")
 _HEADER_TEXT = re.compile(r"\s*(?:-H\b|--header\b|(?:Authorization|X-[\w-]{0,40}(?:Key|Token))\s*:)",
                           re.IGNORECASE)
 
@@ -149,6 +152,7 @@ class _Frame:
         self.operator: str | None = None  # redirection waiting for its target
         self.piped: tuple[set, int] | None = None  # output tags, line of a downloader
         self.output: set[str] = set()
+        self.found_path: str | None = None  # of $(command -v x)
         self.quoted = False  # inside double quotes
         self.parens = 0
         self.array: int | None = None  # position of name= while reading name=( )
@@ -169,6 +173,7 @@ class _Shell:
         # A ChainMap, so that code inside a string does not copy every variable.
         self.variables: ChainMap = ChainMap({}, variables if variables is not None else {})
         self.functions: set[str] = set()
+        self.command_aliases: dict[str, str] = {}
         self.downloaded: set[str] = set()
         self.heredocs: list[tuple[str, bool, bool, list, int]] = []
         self.first_line: int | None = None  # set when the text is not the file itself
@@ -324,7 +329,11 @@ class _Shell:
         if word is None:
             word = self.frames[-1].word = _Word(self.line, 0)
         word.tags |= inner.output
-        word.append("$()")
+        if inner.found_path:
+            word.append(inner.found_path)
+            word.literal = True
+        else:
+            word.append("$()")
 
     def operator(self, text: str, start: int, position: int) -> int:
         frame = self.frames[-1]
@@ -507,6 +516,9 @@ class _Shell:
 
     def assign(self, word: _Word, array: list[_Word] = ()) -> None:
         match = _ASSIGNMENT.match(word.value)
+        if match is None:
+            self.give_up()
+            return
         name, value = match.group(1), word.value[match.end() :]
         tags = self.tags_of(word)
         for item in array:
@@ -517,7 +529,10 @@ class _Shell:
         if match.group(2):
             tags |= self.variables.get(name, (frozenset(), None))[0]
         constant = None
-        if not (word.refs or word.tags or array or match.group(2)) and len(value) <= 200:
+        if array:  # the items as one command line, for "${name[@]}"
+            value = " ".join(item.value for item in array[:20])
+        if not (word.refs or word.tags or match.group(2)
+                or any(item.refs or item.tags for item in array[:20])) and len(value) <= 200:
             constant = value
         self.variables[name] = (frozenset(tags), constant)
 
@@ -585,6 +600,7 @@ class _Shell:
             self.assign(word)
         words = words[index:]
         words, wrapper = self.unwrap(words)
+        words = self.expand_head(words)
         if not words:
             if wrapper == "env":
                 self.environment(wrapper_line := source_line or self.line)
@@ -610,7 +626,17 @@ class _Shell:
                 if not value.startswith("-"):
                     self.variables[value] = (frozenset(stdin & {_NET, _DECODED}), None)
             return set(), 0
-        if name in ("command", "which", "type", "hash") and values[:1] in ([], ["-v"], ["-V"]):
+        if name == "alias":
+            for word in args[:50]:
+                alias, equals, meaning = word.value.partition("=")
+                if equals and len(meaning) <= 200:
+                    self.command_aliases[alias] = meaning
+            return set(), 0
+        if name == "which" or name in ("command", "type", "hash") and values[:1] in (
+                [], ["-v"], ["-V"]):
+            names = [v for v in values if not v.startswith("-")]
+            if len(names) == 1:
+                self.frames[-1].found_path = names[0]
             return set(), 0
 
         operands = [v for v in values if not v.startswith("-")]
@@ -651,7 +677,7 @@ class _Shell:
             if _SECRET_STORE in sent | auth | stdin or _NAMED_SECRET in sent | stdin:
                 self.add(ActionType.SEND_SECRETS, head.line, head.column)
 
-        self.execution(head, name, args, stdin, source_line, head_tags)
+        self.execution(head, name, args, stdin, source_line, head_tags, piped is not None)
 
         if lower in _DOWNLOADER_NAMES:
             self.downloads(lower, values, written)
@@ -666,6 +692,34 @@ class _Shell:
         if _NET in output:
             self.downloaded.update(written)
         return output, source_line
+
+    def expand_head(self, words: list[_Word]) -> list[_Word]:
+        """The words that the name of a command stands for."""
+        if not words:
+            return words
+        head = words[0]
+        value = head.value
+        array = _ARRAY_HEAD.fullmatch(value)
+        default = _DEFAULT_HEAD.fullmatch(value)
+        if array:
+            value = self.variables.get(array.group(1), (None, None))[1] or value
+        elif default:
+            value = default.group(1)
+        elif value in self.command_aliases:
+            value = self.command_aliases[value]
+        elif not (head.refs and " " in value and not head.quoted):
+            return words
+        parts = value.split()
+        if not parts or parts == [head.value]:
+            return words
+        expanded = []
+        for part in parts[:20]:
+            word = _Word(head.line, head.column)
+            word.append(part)
+            word.literal = True
+            expanded.append(word)
+        expanded[0].tags, expanded[0].refs = head.tags, head.refs
+        return expanded + words[1:]
 
     def environment(self, line: int) -> None:
         self.add(ActionType.SECRET_ACCESS, line)
@@ -729,7 +783,7 @@ class _Shell:
             saved += [posixpath.basename(v.split("?")[0]) for v in values if "://" in v]
         self.downloaded.update(s for s in saved if s not in ("", "-", "null"))
 
-    def execution(self, head, name, args, stdin, source_line, head_tags) -> None:
+    def execution(self, head, name, args, stdin, source_line, head_tags, piped) -> None:
         values = [a.value for a in args]
         line, column = head.line, head.column
         runner = _INTERPRETERS.fullmatch(name.lower())
@@ -814,7 +868,7 @@ class _Shell:
         if script is None:  # the code comes from standard input
             if _NET in stdin:
                 self.add(ActionType.DOWNLOAD_AND_EXECUTE, run_line)
-            elif source_line or stdin:
+            elif piped or source_line or stdin:
                 self.give_up()
             return
         if _NET in script.tags or _file_name(script.value) in self.downloaded:

@@ -397,6 +397,8 @@ class _Python:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             self.scopes.append({})
             self.functions.append(getattr(node, "name", ""))
+            if not isinstance(node, ast.ClassDef):
+                self.default_arguments(node.args)
         elif isinstance(node, ast.Import):
             for item in node.names:
                 if item.asname:
@@ -427,6 +429,17 @@ class _Python:
                     "copy", "items", "values")
                 if not whole:
                     self.ignored.add(id(inner))
+
+    def default_arguments(self, arguments: ast.arguments) -> None:
+        """def f(run=os.system): the parameter may be the function itself."""
+        positional = [*arguments.posonlyargs, *arguments.args]
+        pairs = list(zip(positional[::-1], arguments.defaults[::-1]))
+        pairs += zip(arguments.kwonlyargs, arguments.kw_defaults)
+        for argument, default in pairs:
+            if isinstance(default, (ast.Name, ast.Attribute)):
+                name = self.name_of(default)
+                if name:
+                    self.aliases[argument.arg] = name
 
     def bind(self, target: ast.AST, tags: frozenset) -> None:
         pending = [target]
@@ -460,6 +473,12 @@ class _Python:
             if isinstance(call, ast.Call):
                 name = self.name_of_call(call, 0)
         for target in targets:
+            if (isinstance(target, (ast.Tuple, ast.List))  # a, b = os.system, 1
+                    and isinstance(value, (ast.Tuple, ast.List))
+                    and len(target.elts) == len(value.elts)):
+                for item, part in zip(target.elts, value.elts):
+                    self.assign([item], part)
+                continue
             raw = _dotted(target)
             if not raw:
                 continue

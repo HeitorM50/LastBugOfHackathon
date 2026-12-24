@@ -84,6 +84,7 @@ class Findings:
         self._count: dict[ActionType, int] = {}
 
     def add(self, kind: ActionType, line: int, column: int = 0) -> None:
+        line = min(line, len(self.lines))  # the end of a file that has no last newline
         if (kind, line) in self._seen:
             return
         self._seen.add((kind, line))

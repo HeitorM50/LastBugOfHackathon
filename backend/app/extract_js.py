@@ -7,7 +7,6 @@ parser, and it can be evaded.
 """
 
 import re
-from collections import ChainMap
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -271,6 +270,19 @@ _ENVIRONMENTS = ("process.env", "Bun.env", "import.meta.env", "Deno.env")
 _KEYRINGS = {"keytar.getPassword", "keytar.findPassword", "keytar.findCredentials"}
 _DOTENV = {"dotenv.config", "dotenv.parse", "dotenv.default.config"}
 _GLOBALS = ("globalThis.", "window.", "global.", "self.")
+# Modules that run code. Using one in a way that is not understood is not silent.
+_COMMAND_MODULES = {"child_process", "vm", "execa", "shelljs", "cross-spawn", "node-pty"}
+# The same for these: passing one on could hide a network call.
+_WATCHED = _COMMAND_MODULES | set(_HTTP_MODULES) | {
+    "http", "https", "http2", "net", "tls", "dgram", "dns", "dns.promises", "ws", "nodemailer"}
+# Modules whose names are followed through assignments.
+_RULE_MODULES = _WATCHED | {
+    "zx", "fs", "process", "util", "module", "dotenv", "keytar", "stream", "globalThis",
+    "window", "global", "self", "Deno", "Bun"}
+# Every member of these that is called must be known.
+_STRICT_MODULES = {"child_process", "vm"}
+_HARMLESS_MEMBERS = {"vm.createContext", "vm.isContext"}
+_RELOADERS = ("call", "apply", "bind")
 _AUTH_KEYS = {"headers", "auth"}
 _STATEMENTS = {"if", "for", "while", "switch", "catch", "with", "return", "await"}
 _BEFORE_METHOD = {"", "{", "}", ";", ",", "async", "static", "get", "set", "public",
@@ -280,6 +292,31 @@ _CHAINED = {"then", "on", "once", "pipe", "forEach", "map"}
 
 def _module(name: str) -> str:
     return name.removeprefix("node:").removeprefix("npm:").replace("/", ".")
+
+
+class _Aliases:
+    """What each name stands for, with one entry per scope that declares it."""
+
+    def __init__(self):
+        self.stacks: dict[str, list[str | None]] = {}
+
+    def get(self, name: str) -> str | None:
+        stack = self.stacks.get(name)
+        return stack[-1] if stack else None
+
+    def set(self, name: str, value: str | None) -> None:
+        stack = self.stacks.get(name)
+        if stack:
+            stack[-1] = value
+        else:  # every scope that declared it has ended
+            self.stacks[name] = [value]
+
+    def push(self, name: str, value: str | None) -> None:
+        self.stacks.setdefault(name, []).append(value)
+
+    def pop(self, name: str) -> None:
+        if self.stacks.get(name):
+            self.stacks[name].pop()
 
 
 class _Frame:
@@ -293,6 +330,13 @@ class _Frame:
         self.bindings: list[tuple[list[str], set, int]] = []
         self.target: str | list[str] | None = None  # of const, let or var
         self.declared: list[str] = []
+        self.shadowed: list[str] = []  # aliases hidden until this frame ends
+        self.pattern: int | None = None  # the { or [ of const {a} = ...
+        self.hoisted = False  # the declaration is var
+        self.exported = False  # the declaration is read by other files
+        self.module: str | None = None  # of import("x").then(...)
+        self.module_bound = False
+        self.class_body = False
         self.call: tuple[str, _Token] | None = None
         self.opened = start - 1  # the bracket
         self.arguments: list[tuple[int, int, set]] = []  # pieces and tags of each
@@ -310,12 +354,18 @@ class _JavaScript:
                  fixed: int | None = None):
         self.tokens = tokens
         self.partner, balanced = _matches(tokens)
+        self.opening = {end: start for start, end in enumerate(self.partner) if end >= 0}
         self.found = findings
         self.depth = depth
         self.fixed = fixed  # line to report for code found inside a string
         if not balanced:
             findings.complete = False
-        self.aliases: dict[str, str] = {}
+        self.aliases = _Aliases()
+        self.consumed: set[int] = set()  # names whose use is already accounted for
+        self.unbound: set[str] = set()  # used before anything said what they are
+        self.bound: dict[str, str] = {}  # parameters that receive a module
+        self.annotations: dict[int, int] = {}  # : Type after a pattern, to its =
+        self.paren_module: dict[int, str] = {}  # the ) of (await import("x"))
         self.values: dict[str, list[set]] = {}  # name -> tags, innermost scope last
         self.constants: dict[str, str] = {}
         self.returns: dict[str, set] = {}
@@ -346,6 +396,8 @@ class _JavaScript:
     def walk(self) -> None:
         index, tokens = 0, self.tokens
         while index < len(tokens):
+            if index in self.annotations:
+                index = self.annotations[index]
             token = tokens[index]
             frame = self.frames[-1]
             if (frame.opener in ("", "{") and index > frame.start
@@ -394,6 +446,8 @@ class _JavaScript:
         frame.mark = (len(self.pieces), len(self.keys))
         frame.first_key = len(self.keys)
         if token.value == "{":
+            frame.class_body = any(
+                self.at(i) == "class" for i in range(max(0, index - 8), index))
             for name in self.parameters:
                 self.declare(frame, name, set(parent.callback))
             self.parameters = []
@@ -416,6 +470,10 @@ class _JavaScript:
             stack = self.values.get(name)
             if stack:
                 stack.pop()
+        for name in frame.shadowed:
+            self.aliases.pop(name)
+        if frame.module in _WATCHED and not frame.module_bound:
+            self.found.complete = False  # who receives the module cannot be told
         if frame.call:
             result = self.call(frame, result)
         self.remember_properties(frame)
@@ -452,7 +510,8 @@ class _JavaScript:
             frame.tags |= before
         frame.total |= frame.tags
         frame.tags = set()
-        frame.target = None
+        frame.target = frame.pattern = None
+        frame.hoisted = frame.exported = False
         frame.start = following
 
     def end_argument(self, frame: _Frame) -> None:
@@ -463,10 +522,22 @@ class _JavaScript:
 
     # names
 
-    def declare(self, frame: _Frame, name: str, tags: set) -> None:
+    def declare(self, frame: _Frame, name: str, tags: set, shadow: bool = True) -> None:
         self.values.setdefault(name, []).append(set(tags))
         frame.declared.append(name)
         self.constants.pop(name, None)
+        module = self.bound.pop(name, None)
+        if module:
+            self.aliases.push(name, module)
+            frame.shadowed.append(name)
+        elif shadow:
+            self.aliases.push(name, None)
+            frame.shadowed.append(name)
+
+    def bind_alias(self, name: str, source: str) -> None:
+        self.aliases.set(name, source)
+        if name in self.unbound and self.watched(source):
+            self.found.complete = False  # it was used before this line said what it is
 
     def bind(self, name: str, tags: set) -> None:
         stack = self.values.get(name)
@@ -483,20 +554,80 @@ class _JavaScript:
         return set()
 
     def parameter_list(self, start: int, end: int) -> bool:
-        """Declare the parameters. False when a default value calls something."""
-        if any(self.at(i) == "(" for i in range(start + 1, min(end, start + 60))):
-            return False
+        """Declare the parameters. False when the list has code that must be read."""
+        frame = self.frames[-1]
         names = [
             self.tokens[i].value
             for i in range(start + 1, min(end, start + 60))
             if self.tokens[i].kind == "name" and self.at(i - 1) in ("(", ",", "{", "[", "...")
         ]
-        if self.at(end + 1) == "{" or self.at(end + 2) == "{":
+        if frame.module and self.at(start + 1) == "{":
+            entries, understood = self.pattern(start + 1)
+            names = [local for local, _ in entries]
+            self.bound = {
+                local: self.resolve([frame.module, *path]) for local, path in entries}
+            frame.module_bound = understood
+        elif frame.module and names and self.at(start + 1) != "[":
+            self.bound = {names[0]: frame.module}
+            frame.module_bound = True
+        walked = any(self.at(i) in ("(", "=") for i in range(start + 1, min(end, start + 60)))
+        if walked:
+            self.consumed.update(
+                i for i in range(start + 1, min(end, start + 60))
+                if self.tokens[i].value in names and self.at(i - 1) in ("(", ",", "{"))
+        if not walked and (self.at(end + 1) == "{" or self.at(end + 2) == "{"):
             self.parameters = names
         else:
             for name in names:
-                self.declare(self.frames[-1], name, self.frames[-1].callback)
-        return True
+                # Outside a call, a one-line arrow must not hide a module afterwards.
+                self.declare(frame, name, frame.callback, shadow=frame.opener == "(")
+        return not walked
+
+    def pattern(self, opening: int) -> tuple[list[tuple[str, list[str]]], bool]:
+        """The names of {a, b: c, d: {e}, ...f} and what part each one takes.
+
+        The second value is False when some of it could not be followed.
+        """
+        end = self.partner[opening]
+        if end < 0 or self.at(opening) != "{":
+            return [], False
+        entries: list[tuple[str, list[str]]] = []
+        path: list[str] = []
+        understood = True
+        index = opening + 1
+        limit = min(end, opening + 400)
+        while index < limit:
+            value, token = self.at(index), self.tokens[index]
+            if value == "...":
+                entries.append((self.at(index + 1), list(path)))
+                index += 2
+            elif value == "}":
+                if path:
+                    path.pop()
+                index += 1
+            elif value == ",":
+                index += 1
+            elif token.kind in ("name", "string"):
+                key = token.value
+                if self.at(index + 1) != ":":
+                    entries.append((key, [*path, key]))
+                    index += 1
+                elif self.at(index + 2) == "{" and len(path) < 8:
+                    path.append(key)
+                    index += 3
+                elif self.at(index + 2) not in ("", "["):
+                    entries.append((self.at(index + 2), [*path, key]))
+                    index += 3
+                else:
+                    understood = False
+                    index += 2
+                if self.at(index) == "=":  # a default value: the walk reads it
+                    while index < limit and self.at(index) not in (",", "}"):
+                        index = max(index, self.partner[index]) + 1
+            else:
+                understood = False
+                index = max(index, self.partner[index]) + 1
+        return entries, understood and index >= end
 
     def chain(self, index: int) -> tuple[list[str], int, bool]:
         """A dotted name from index: its parts, the next index, and if computed."""
@@ -536,7 +667,16 @@ class _JavaScript:
         name = ".".join(parts)
         for prefix in _GLOBALS:
             name = name.removeprefix(prefix)
+        if "default" in name and name.split(".")[0] in _RULE_MODULES:
+            name = ".".join(part for part in name.split(".") if part != "default")
         return name
+
+    def aliased(self, parts: list[str]) -> bool:
+        return any(self.aliases.get(".".join(parts[:n])) for n in range(1, min(len(parts), 3) + 1))
+
+    def watched(self, name: str) -> bool:
+        return name in _WATCHED or name in _COMMAND_CALLS or name in ("eval", "require") or (
+            name in _NETWORK_CALLS and "." in name)
 
     def required(self, index: int) -> tuple[str | None, int]:
         """The module of require("x") or import("x") at index, and what follows."""
@@ -573,7 +713,8 @@ class _JavaScript:
                     self.add(ActionType.NETWORK_ACCESS, token)
                 self.imported(module, token)
                 for local, member in names:
-                    self.aliases[local] = f"{module}.{member}" if member else module
+                    self.bind_alias(
+                        local, self.resolve([module, member]) if member else module)
                 return position + 1
             value = token.value
             if value == "import":
@@ -600,6 +741,17 @@ class _JavaScript:
             position += 1
         return index + 1 if self.at(position) == "=" else position
 
+    def re_export(self, index: int) -> None:
+        """export * from "child_process": the module is used somewhere else."""
+        position = index + 1
+        if self.at(position) == "{":
+            position = max(position, self.partner[position]) + 1
+        else:
+            position += 3 if self.at(position + 1) == "as" else 1
+        if self.at(position) == "from" and position + 1 < len(self.tokens) \
+                and _module(self.tokens[position + 1].value) in _WATCHED:
+            self.found.complete = False
+
     def name(self, index: int) -> int:
         """Handle a name and the dotted chain that starts with it."""
         token, frame = self.tokens[index], self.frames[-1]
@@ -608,36 +760,54 @@ class _JavaScript:
         if not member:
             if value == "import" and self.at(index + 1) not in ("(", "."):
                 return self.import_statement(index)
+            if value == "export" and self.at(index + 1) in ("*", "{"):
+                self.re_export(index)
             if value in ("const", "let", "var"):
                 return self.declaration(index)
             if value == "function":
                 return self.function_definition(index)
+            if value == "async" and self.starts_arrow(index + 1):
+                return index + 1
             if self.at(index + 1) == "=>":
+                if frame.module:
+                    self.bound = {value: frame.module}
+                    frame.module_bound = True
                 self.parameters = [value] if self.at(index + 2) == "{" else []
                 if not self.parameters:
-                    self.declare(frame, value, frame.callback)
+                    self.declare(frame, value, frame.callback, shadow=frame.opener == "(")
                 return index + 2
             if frame.opener == "{" and previous in ("{", ",") and self.at(index + 1) == ":":
                 return index + 2  # a property name, not a reference
 
-        if not member and value in ("require", "import") and self.at(index + 1) == "(" \
-                and self.partner[index + 1] >= 0:
+        loaded = False  # the chain starts with the module itself
+        loads = value in ("require", "import") or self.aliases.get(value) == "require"
+        if not member and loads and self.at(index + 1) == "(" and self.partner[index + 1] >= 0:
             module, position = self.required(index)
             if module is None:
                 return position
             parts, position, computed = self.chain(position - 1)
             parts = [module, *parts[1:]]
+            loaded = True
+            if self.wrapped(index, position):  # (await import("x")).member
+                self.paren_module[position] = module
+                return position
         elif member:  # .then after a call, or a member of an expression
             parts, position, computed = self.chain(index)
-            parts = ["", *parts]
+            module = self.paren_module.get(index - 2)
+            loaded = module is not None
+            parts = [module or "", *parts]
         else:
             parts, position, computed = self.chain(index)
         name = self.resolve(parts) if parts[0] else ".".join(parts)
+        from_module = loaded or bool(parts[0]) and self.aliased(parts)
+        root = name.split(".")[0]
 
-        if computed and (name in _SENSITIVE or name.startswith("child_process")):
+        if computed:
             after = self.partner[position]
-            if after >= 0 and self.at(after + 1) == "(":
-                self.found.complete = False  # what is called cannot be read
+            called = after >= 0 and self.at(after + 1) == "("
+            if (from_module and self.watched(name)) or (
+                    called and (name in _SENSITIVE or root == "child_process")):
+                self.found.complete = False  # what is used cannot be read
 
         calls = self.at(position) == "("
         tagged = position < len(self.tokens) and (
@@ -651,15 +821,34 @@ class _JavaScript:
             self.function = parts[-1]
             if self.parameter_list(position, self.partner[position]):
                 return self.partner[position] + 1
+        if not member and not from_module and (calls or len(parts) > 1) \
+                and not self.values.get(parts[0]):
+            self.unbound.add(parts[0])
         if not calls:
             tags = self.lookup(parts)
             frame.tags |= tags
             self.reference(name, parts, tags)
+            if not computed and self.escapes(index, position, name, from_module):
+                self.found.complete = False
             return position
+
+        module = None
+        base, _, last = name.rpartition(".")
+        if last == "then" and loaded and base in _RULE_MODULES:
+            module = base
+        elif last in _RELOADERS and (base in _COMMAND_CALLS or base in _NETWORK_CALLS
+                                     or base in _EVAL_CALLS):
+            self.add(ActionType.NETWORK_ACCESS if base in _NETWORK_CALLS
+                     else ActionType.COMMAND_EXECUTION, token)
+            self.found.complete = False  # the arguments are passed indirectly
+        elif from_module and root in _STRICT_MODULES and name != root \
+                and name not in _COMMAND_CALLS | _EVAL_CALLS | _HARMLESS_MEMBERS:
+            self.found.complete = False
 
         frame.tags |= self.lookup(parts)
         inner = _Frame("(", position + 1)
         inner.call = (name, token)
+        inner.module = module
         inner.function = frame.function
         inner.environment = frame.environment
         inner.mark = (len(self.pieces), len(self.keys))
@@ -675,6 +864,55 @@ class _JavaScript:
             return position + 1
         self.frames.append(inner)
         return position + 1
+
+    def starts_arrow(self, position: int) -> bool:
+        if position >= len(self.tokens):
+            return False
+        if self.tokens[position].kind == "name":
+            return True
+        end = self.partner[position]
+        return end >= 0 and self.at(position) == "(" and self.at(end + 1) in ("=>", ":")
+
+    def wrapped(self, index: int, position: int) -> bool:
+        """Whether this load is alone inside brackets that a member follows."""
+        before = index - (2 if self.at(index - 1) == "await" else 1)
+        return (
+            self.at(before) == "("
+            and self.partner[before] == position
+            and self.at(position + 1) in (".", "?.")
+            and (before == 0 or self.tokens[before - 1].kind != "name"
+                 or self.at(before - 1) in ("await", "return"))
+        )
+
+    def escapes(self, index: int, position: int, name: str, from_module: bool) -> bool:
+        """A module or function that is handed on, so its use cannot be followed."""
+        if index in self.consumed or not self.watched(name):
+            return False
+        if not from_module and (
+                name not in ("eval", "fetch", "require") or self.values.get(name)
+                or name in self.local):
+            return False
+        previous, following = self.at(index - 1), self.at(position)
+        if previous in ("!", "typeof", "instanceof", "keyof", "<", "|", "as", "extends",
+                        "implements"):
+            return False  # only tested, or part of a type
+        if following in ("===", "!==", "==", "!=", "&&", "?", "instanceof"):
+            return False
+        if previous == "(" and self.at(index - 2) in ("if", "while") and following == ")":
+            return False
+        if previous == ":" and (following in (";", "|") or self.frames[-1].opener != "{"
+                                and self.at(index - 3) in ("let", "const", "var", "(", ",")):
+            return False  # a type annotation
+        # A bare require("x") statement loads the module and does nothing with it.
+        start = index - 1 if previous == "await" else index
+        if self.tokens[index].value not in ("require", "import"):
+            return True
+        first = start == 0 or self.at(start - 1) in (";", "{", "}") \
+            or self.tokens[start - 1].line != self.tokens[index].line
+        last = following in ("", ";", "}") or position < len(self.tokens) \
+            and self.tokens[position].line != self.tokens[position - 1].line \
+            and following not in _CONTINUED
+        return not (first and last and self.at(start - 1) not in _CONTINUES - {"{"})
 
     def defines_method(self, index: int, position: int) -> bool:
         """name(...) { in a class or an object: a definition, not a call."""
@@ -707,23 +945,49 @@ class _JavaScript:
         frame, position = self.frames[-1], index + 1
         if position >= len(self.tokens):
             return position
+        frame.hoisted = self.at(index) == "var"
+        frame.exported = self.at(index - 1) == "export"
         if self.tokens[position].kind == "name":
             name = self.tokens[position].value
-            self.declare(frame, name, set())
-            self.aliases.pop(name, None)
+            self.declare(frame, name, set(), shadow=not frame.hoisted)
             frame.target = name
-            return position + 1
+            return self.past_annotation(position + 1)
         end = self.partner[position]
         if end < 0:
             return position
-        names = []
-        for i in range(position + 1, min(end, position + 200)):
-            if self.tokens[i].kind == "name" and self.at(i + 1) in (",", "}", "]", "="):
-                names.append(self.tokens[i].value)
+        if self.at(position) == "{":
+            names = [local for local, _ in self.pattern(position)[0]]
+        else:
+            names = [self.tokens[i].value for i in range(position + 1, min(end, position + 200))
+                     if self.tokens[i].kind == "name" and self.at(i + 1) in (",", "]", "=")]
         for name in names:
-            self.declare(frame, name, set())
-        frame.target = names
-        return end + 1
+            self.declare(frame, name, set(), shadow=not frame.hoisted)
+        self.consumed.update(
+            i for i in range(position + 1, min(end, position + 400))
+            if self.tokens[i].kind == "name" and self.at(i - 1) in ("{", ",", ":", "[", "..."))
+        frame.target, frame.pattern = names, position
+        after = self.past_annotation(end + 1)
+        if after != end + 1:
+            self.annotations[end + 1] = after
+        return position  # walked too, so that default values are read
+
+    def past_annotation(self, position: int) -> int:
+        """The = that follows a TypeScript type, or position when there is none."""
+        if self.at(position) != ":":
+            return position
+        index, angles = position + 1, 0
+        while index < min(len(self.tokens), position + 200):
+            value = self.at(index)
+            if value == "<":
+                angles += 1
+            elif value == ">":
+                angles -= 1
+            elif value == "=" and angles <= 0:
+                return index
+            elif value in (";", ")", "}", "]") or value in ("const", "let", "var"):
+                break
+            index = max(index, self.partner[index]) + 1
+        return position
 
     def function_definition(self, index: int) -> int:
         position = index + 1
@@ -742,11 +1006,17 @@ class _JavaScript:
     def assignment(self, index: int) -> None:
         frame, tokens = self.frames[-1], self.tokens
         names: list[str] = []
-        target = frame.target
-        frame.target = None
-        if isinstance(target, list):
-            names = target
-            self.destructure(index)
+        target, pattern = frame.target, frame.pattern
+        frame.target = frame.pattern = None
+        if pattern is None and target is None and self.at(index - 1) in ("}", "]"):
+            opening = self.opening.get(index - 1)  # ({exec} = require("x"))
+            if opening is not None and (self.at(index - 1) == "}" or self.at(opening - 1) in (
+                    "", ";", "{", "}", "(", ",")):
+                pattern = opening
+        if pattern is not None:
+            names = self.destructure(index, pattern, frame.exported)
+            if isinstance(target, list):
+                names = target
         elif target:
             names = [target]
         else:
@@ -759,7 +1029,9 @@ class _JavaScript:
             return
         if len(names) == 1:
             self.constants.pop(names[0], None)
-            self.follow(names[0], index + 1)
+            if pattern is None:  # a pattern has already bound its names
+                # A class field is read as this.name, which is not followed.
+                self.follow(names[0], index + 1, frame.exported or frame.class_body)
             function_next = self.at(index + 1) in ("async", "function", "(") or \
                 self.at(index + 2) == "=>"
             if function_next:
@@ -770,72 +1042,77 @@ class _JavaScript:
         frame.tags = set() if tokens[index].value == "=" else set(before)
         frame.bindings.append((names, before, index))
 
-    def destructure(self, index: int) -> None:
+    def destructure(self, index: int, opening: int, exported: bool) -> list[str]:
         """const {exec: run} = require("child_process") or = cp"""
-        close = index - 1
-        if self.at(close) != "}":
-            return
-        source, position = None, index + 1
-        if self.at(position) == "await":
-            position += 1
-        if self.at(position) in ("require", "import") and self.at(position + 1) == "(":
-            argument = self.tokens[position + 2] if position + 2 < len(self.tokens) else None
-            if argument and argument.kind == "string":
-                source = _module(argument.value)
-        elif position < len(self.tokens) and self.tokens[position].kind == "name":
-            source = self.resolve(self.chain(position)[0])
-        if not source:
-            return
-        start = close
-        while start > max(0, close - 200) and self.at(start) != "{":
-            start -= 1
-        for i in range(start + 1, close):
-            token = self.tokens[i]
-            if token.kind == "name" and self.at(i - 1) in ("{", ","):
-                local = token.value
-                if self.at(i + 1) == ":" and i + 2 < close:
-                    local = self.tokens[i + 2].value
-                self.aliases[local] = f"{source}.{token.value}"
+        entries, understood = self.pattern(opening)
+        source, at = self.source_of(index + 1)
+        if source and source.split(".")[0] in _RULE_MODULES and not self.is_environment(source):
+            for local, path in entries:
+                self.bind_alias(local, self.resolve([source, *path]))
+            if understood and not exported:
+                self.consumed.add(at)
+        return [local for local, _ in entries]
 
-    def follow(self, name: str, position: int) -> None:
-        """x = require("m").y, x = cp.exec, x = promisify(cp.exec), x = new C()"""
+    def source_of(self, position: int) -> tuple[str | None, int]:
+        """What x = ... gives x, and the index of the name that starts it.
+
+        Follows require("m").y, (await import("m")).default, cp.exec and
+        promisify(cp.exec). A call gives a result, not the function: None.
+        """
         promised = False
-        for _ in range(4):
-            promised |= self.at(position).endswith("promisify")
-            if self.at(position) in ("await", "new"):
+        for _ in range(8):
+            value = self.at(position)
+            if value in ("await", "("):
                 position += 1
-            elif self.at(position).endswith("promisify") or self.at(position) == "util":
-                while self.at(position) not in ("(", "", ";"):
-                    position += 1
-                position += 1
+            elif value.endswith("promisify"):
+                promised, position = True, position + 1
+            elif value == "util" and self.at(position + 2) == "promisify":
+                position += 2
             else:
                 break
         if position >= len(self.tokens) or self.tokens[position].kind != "name":
-            return
-        if self.at(position) in ("require", "import") and self.at(position + 1) == "(":
-            argument = self.tokens[position + 2] if position + 2 < len(self.tokens) else None
-            if not argument or argument.kind != "string":
-                return
-            parts = [_module(argument.value), *self.chain(position + 3)[0][1:]]
+            return None, position
+        start = position
+        word = self.tokens[position].value
+        if (word in ("require", "import") or self.aliases.get(word) == "require") \
+                and self.at(position + 1) == "(":
+            close = self.partner[position + 1]
+            if close == position + 3 and self.tokens[position + 2].kind == "string":
+                argument = self.tokens[position + 2]
+            elif self.template_literal(position + 2, close):
+                argument = self.tokens[position + 3]
+            else:
+                return None, start
+            parts, end, _computed = self.chain(close)
+            parts = [_module(argument.value), *parts[1:]]
         else:
             parts, end, _computed = self.chain(position)
-            if self.at(end) == "(" and not promised and self.at(position) not in (
-                    "require", "import"):  # the result of a call is not the function
-                self.aliases.pop(name, None)
-                if parts[-1] == "create" and self.resolve(parts[:-1]) in _HTTP_MODULES:
-                    self.aliases[name] = self.resolve(parts[:-1])  # axios.create()
-                return
-        resolved = self.resolve(parts)
-        if resolved != name and (
-                resolved in _COMMAND_CALLS or resolved in _NETWORK_CALLS
-                or resolved in _EVAL_CALLS or resolved in ("require", "child_process")
-                or resolved in _SENSITIVE or resolved.startswith(_ENVIRONMENTS)
-                or resolved.split(".")[0] in _HTTP_MODULES
-                or self.at(position) in ("require", "import")):
-            if not resolved.startswith(_ENVIRONMENTS):
-                self.aliases[name] = resolved
+        for _ in range(4):  # (await import("m")).default
+            if self.at(end) != ")" or self.at(end + 1) not in (".", "?."):
+                break
+            more, end, _computed = self.chain(end)
+            parts += more[1:]
+        if self.at(end) == "(" and not promised:
+            resolved = self.resolve(parts)
+            if parts[-1] == "createRequire":
+                return "require", start
+            if parts[-1] == "create" and resolved.split(".")[0] in _HTTP_MODULES:
+                return self.resolve(parts[:-1]), start  # axios.create()
+            return None, start
+        return self.resolve(parts), start
+
+    def follow(self, name: str, position: int, exported: bool) -> None:
+        """x = require("m").y, x = cp.exec, x = promisify(cp.exec)"""
+        source, at = self.source_of(position)
+        if source and not self.is_environment(source) and (
+                source.split(".")[0] in _RULE_MODULES or source in _NETWORK_CALLS
+                or source in _EVAL_CALLS or source == "require"):
+            self.bind_alias(name, source)
+            # obj.x = ... and exports are used where this pass does not look.
+            if not exported and "." not in name:
+                self.consumed.add(at)
         else:
-            self.aliases.pop(name, None)
+            self.aliases.set(name, None)
 
     # secrets
 
@@ -902,6 +1179,8 @@ class _JavaScript:
     def string(self, token: _Token, index: int) -> None:
         value = token.value
         self.pieces.append(value)
+        if value in ("child_process", "node:child_process") and self.at(index - 1) == "(":
+            self.found.complete = False  # loaded by something other than require
         if len(value) <= 300:
             self.keys.append(f"text:{value}")
         if not _CREDENTIAL_PATH.search(value):
@@ -1022,8 +1301,10 @@ class _JavaScript:
         arguments = frame.arguments
         pieces = self.pieces[arguments[0][0] : arguments[0][1]] if arguments else []
         after = frame.opened + 1
-        literal = len(arguments) == 1 and after + 1 < len(self.tokens) and (
-            self.tokens[after].kind == "string" and self.at(after + 1) == ")"
+        literal = after < len(self.tokens) and (
+            self.tokens[after].kind == "string" and (
+                self.at(after + 1) == ")"
+                or self.at(after + 1) == "," and self.at(after + 2) == ")")
             or self.template_literal(after, after + 3))
         if not literal or not pieces or self.depth >= 2:
             self.found.complete = False  # what runs here cannot be read
@@ -1068,11 +1349,12 @@ def _quote(value: str) -> str:
 
 
 def _walk(source: str, findings: Findings, depth: int = 0, fixed: int | None = None,
-          aliases: dict | None = None, jsx: bool = False) -> None:
+          aliases: _Aliases | None = None, jsx: bool = False) -> None:
     tokens, complete = _tokenize(source, jsx)
     findings.complete &= complete
     analysis = _JavaScript(_fold(tokens), findings, depth, fixed)
-    analysis.aliases = ChainMap({}, aliases if aliases is not None else {})
+    if aliases is not None:
+        analysis.aliases = aliases
     analysis.walk()
 
 
