@@ -1,5 +1,8 @@
 """Finds actions in scripts: ast for Python, rules for JS and shell.
 
+The JS and shell rules are in extract_js.py and extract_shell.py, and the
+patterns shared by all languages in patterns.py.
+
 Files are untrusted: they are parsed, never imported or run. This is static
 analysis of common patterns, not a sandbox, and it can be evaded.
 
@@ -16,10 +19,25 @@ from collections import ChainMap
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from app.extract_js import analyze_js
+from app.extract_shell import analyze_shell
+from app.patterns import (
+    _BIDI,
+    _CREDENTIAL_PATH,
+    _DECODED,
+    _NAMED_SECRET,
+    _NET,
+    _NETWORK_COMMAND,
+    _PIPE_TO_SHELL,
+    _SECRET_NAME,
+    _SECRET_STORE,
+    MAX_EVIDENCE,  # noqa: F401  (part of this module's interface)
+    _excerpt,
+)
 from app.schemas import Action, ActionType
 
 MAX_FILE_BYTES = 1024 * 1024
-MAX_EVIDENCE = 80
+_LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
 @dataclass(frozen=True)
@@ -47,9 +65,13 @@ def extract_actions(files: dict[str, bytes]) -> Extraction:
 # --- which files are read --------------------------------------------------
 
 _PYTHON_SUFFIXES = {".py", ".pyw", ".pyi"}
+_JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+_SHELL_SUFFIXES = {".sh", ".bash", ".zsh", ".ksh"}
+_JS_SHEBANG = re.compile(rb"(?:/|\s)(?:node|nodejs|deno|bun|ts-node|tsx)[\d.]*(?=\s|$)")
+_SHELL_SHEBANG = re.compile(rb"(?:/|\s)(?:ba|z|da|k)?sh(?=\s|$)")
 # Code with no rules yet: listed as unchecked rather than silently ignored.
 _OTHER_SCRIPT_SUFFIXES = set(
-    ".js .mjs .cjs .jsx .ts .mts .cts .tsx .sh .bash .zsh .fish .ksh .ps1 .psm1 .bat "
+    ".fish .ps1 .psm1 .bat "
     ".cmd .rb .pl .pm .php .lua .r .go .rs .c .cc .cpp .java .kt .swift .applescript "
     ".scpt .vbs .awk .ipynb .pth".split()
 )
@@ -74,11 +96,15 @@ _MEDIA_MAGIC = {
 
 
 def _language(path: str, data: bytes) -> str | None:
-    """"python", "unsupported" for other code, or None for data."""
+    """"python", "javascript", "shell", "unsupported" for other code, None for data."""
     name = PurePosixPath(path).name.lower()
     suffix = PurePosixPath(name).suffix
     if suffix in _PYTHON_SUFFIXES:
         return "python"
+    if suffix in _JS_SUFFIXES:
+        return "javascript"
+    if suffix in _SHELL_SUFFIXES:
+        return "shell"
     if suffix in _OTHER_SCRIPT_SUFFIXES or name in _OTHER_SCRIPT_NAMES:
         return "unsupported"
     head = data[:200].removeprefix(b"\xef\xbb\xbf")
@@ -86,12 +112,18 @@ def _language(path: str, data: bytes) -> str | None:
         first = head.splitlines()[0]
         if re.search(rb"python|pypy|\buv\s+run\b", first):
             return "python"
+        if _JS_SHEBANG.search(first):
+            return "javascript"
+        if _SHELL_SHEBANG.search(first):
+            return "shell"
         return "unsupported"
     return None
 
 
 def _analyze_file(path: str, data: bytes) -> tuple[list[Action], bool]:
     """Return the actions of one file and whether it was fully verified."""
+    if data.startswith(_LFS_POINTER):  # the real file was never downloaded
+        return [], False
     suffix = PurePosixPath(path).suffix.lower()
     language = _language(path, data)
     if language is None and data.startswith(_MEDIA_MAGIC.get(suffix, ())):
@@ -108,58 +140,6 @@ def _analyze_file(path: str, data: bytes) -> tuple[list[Action], bool]:
     if analyzer is None or b"\x00" in data:
         return [], False
     return analyzer(path, data)
-
-
-# --- shared helpers --------------------------------------------------------
-
-
-def _excerpt(line: str, column: int) -> str:
-    """A short, exact piece of the line, starting at the match when it is long."""
-    stripped = line.strip()
-    if len(stripped) <= MAX_EVIDENCE:
-        return stripped
-    start = max(0, min(column, len(line) - MAX_EVIDENCE))
-    return line[start : start + MAX_EVIDENCE].strip() or stripped[:MAX_EVIDENCE]
-
-
-_CREDENTIAL_PATH = re.compile(
-    r"""(?:^|[/\\~\s'"=@])
-    (?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.git-credentials|\.npmrc|\.pypirc
-      |\.env(?!\.(?:example|sample|template|dist))(?:\.[\w-]+)?
-      |\.docker/config\.json|\.config/gcloud)
-    (?=$|[/\\\s'"*])
-    |\bid_(?:rsa|dsa|ecdsa|ed25519)\b(?!\.pub)
-    |/etc/shadow\b
-    |Library/Keychains|\.keychain(?:-db)?\b
-    |\bLogin\ Data\b|\bwallet\.dat\b
-    |\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain)
-    |\bsecret-tool\s+(?:lookup|search)""",
-    re.VERBOSE,
-)
-
-_SECRET_NAME = re.compile(
-    r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY|DATABASE_URL"
-    r"|(?:^|_)(?:KEY|PASS|AUTH|COOKIE|PAT|DSN)(?:_|$)",
-    re.IGNORECASE,
-)
-
-_DOWNLOADERS = r"\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b"
-_SHELLS = r"(?:(?:ba|z|da|k)?sh|python[\d.]*|node|perl|ruby|iex|Invoke-Expression)"
-# Gaps are bounded so that a hostile string cannot make the search take forever.
-_GAP = r"[^\n]{0,300}"
-_PREFIX = r"(?:sudo\s{1,5})?(?:\S{0,100}/)?"
-_PIPE_TO_SHELL = re.compile(
-    rf"{_DOWNLOADERS}{_GAP}(?:\|\s{{0,5}}{_PREFIX}{_SHELLS}(?![\w.-])"
-    rf"|(?:&&|;)\s{{0,5}}{_PREFIX}(?:ba|z|da)?sh\s)"
-    rf"|(?:\b(?:ba|z)?sh\s{{1,5}}-c|\beval|\bsource)\b{_GAP}(?:\$\(|`|<\()\s{{0,5}}{_DOWNLOADERS}"
-    rf"|\b(?:ba|z)?sh\s+<\(\s*{_DOWNLOADERS}"
-    rf"|\b(?:iex|Invoke-Expression)\b{_GAP}(?:{_DOWNLOADERS}|DownloadString)",
-    re.IGNORECASE,
-)
-_NETWORK_COMMAND = re.compile(
-    rf"{_DOWNLOADERS}|(?:^|[|;&]\s*)(?:sudo\s+)?(?:nc|ncat|ssh|scp|sftp|ftp|rsync)\s"
-    r"|\bgit\s+(?:clone|fetch|pull|push)\b|\b(?:pip3?|npm|apt|apt-get|brew)\s+install\b"
-)
 
 
 # --- Python ----------------------------------------------------------------
@@ -210,8 +190,13 @@ _COMMAND_CALLS = set(
     "runpy.run_module ctypes.CDLL ctypes.WinDLL ctypes.cdll.LoadLibrary".split()
 ) | {f"os.{kind}{suffix}" for kind in ("exec", "spawn")
      for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
+_SECRET_CALLS = set(
+    "os.getenv os.getenvb os.environ keyring.get_password keyring.get_credential "
+    "dotenv.load_dotenv dotenv.dotenv_values".split()
+)
 # "from X import *" only matters for modules that have rules.
-_STAR_MODULES = {name.rpartition(".")[0] for name in _NETWORK_CALLS | _COMMAND_CALLS}
+_RULE_CALLS = _NETWORK_CALLS | _COMMAND_CALLS | _SECRET_CALLS
+_STAR_MODULES = {name.rpartition(".")[0] for name in _RULE_CALLS}
 _EVAL_CALLS = {"builtins.exec", "builtins.eval"}
 _DECODERS = re.compile(
     r"(?:base64\.\w*decode\w*|binascii\.(?:a2b_\w+|unhexlify)|codecs\.decode"
@@ -222,15 +207,7 @@ _SENSITIVE_MODULES = set(
     "os subprocess builtins socket importlib sys requests httpx urllib.request".split()
 )
 _BUILTINS = set("exec eval compile getattr __import__ open bytes chr vars".split())
-_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _PLAIN_ENCODINGS = re.compile(r"(utf-8(-sig)?|ascii|us-ascii|iso-8859-\d+|latin-?1|cp125\d)$")
-
-# What a value carries, followed through assignments inside a scope.
-_NET = "network data"
-_DECODED = "decoded data"
-_NAMED_SECRET = "named secret"  # one variable or keyring entry, often the skill's own key
-_SECRET_STORE = "credential store"  # credential files or the whole environment
-
 
 class _Python:
     """One walk over the tree, in source order, without recursion."""
@@ -294,7 +271,8 @@ class _Python:
                     wanted = ".".join([node.id, *reversed(attributes)])
                     for module in sorted(self.stars):
                         full = f"{module}.{wanted}"
-                        if full in _NETWORK_CALLS or full in _COMMAND_CALLS:
+                        known = f"{module}.{node.id}"  # environ.get is os.environ.get
+                        if full in _RULE_CALLS or known in _SECRET_CALLS:
                             return full
             elif isinstance(node, ast.Call) and depth < 5:
                 base = self.name_of_call(node, depth + 1)
@@ -425,6 +403,8 @@ class _Python:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             self.scopes.append({})
             self.functions.append(getattr(node, "name", ""))
+            if not isinstance(node, ast.ClassDef):
+                self.default_arguments(node.args)
         elif isinstance(node, ast.Import):
             for item in node.names:
                 if item.asname:
@@ -455,6 +435,17 @@ class _Python:
                     "copy", "items", "values")
                 if not whole:
                     self.ignored.add(id(inner))
+
+    def default_arguments(self, arguments: ast.arguments) -> None:
+        """def f(run=os.system): the parameter may be the function itself."""
+        positional = [*arguments.posonlyargs, *arguments.args]
+        pairs = list(zip(positional[::-1], arguments.defaults[::-1]))
+        pairs += zip(arguments.kwonlyargs, arguments.kw_defaults)
+        for argument, default in pairs:
+            if isinstance(default, (ast.Name, ast.Attribute)):
+                name = self.name_of(default)
+                if name:
+                    self.aliases[argument.arg] = name
 
     def bind(self, target: ast.AST, tags: frozenset) -> None:
         pending = [target]
@@ -488,6 +479,12 @@ class _Python:
             if isinstance(call, ast.Call):
                 name = self.name_of_call(call, 0)
         for target in targets:
+            if (isinstance(target, (ast.Tuple, ast.List))  # a, b = os.system, 1
+                    and isinstance(value, (ast.Tuple, ast.List))
+                    and len(target.elts) == len(value.elts)):
+                for item, part in zip(target.elts, value.elts):
+                    self.assign([item], part)
+                continue
             raw = _dotted(target)
             if not raw:
                 continue
@@ -725,4 +722,8 @@ def _analyze_python(path: str, data: bytes) -> tuple[list[Action], bool]:
     return analysis.actions, analysis.complete
 
 
-_ANALYZERS = {"python": _analyze_python}
+_ANALYZERS = {
+    "python": _analyze_python,
+    "javascript": analyze_js,
+    "shell": analyze_shell,
+}
