@@ -83,3 +83,10 @@ export function skillName(link: string): string {
   if (!parsed.ok) return "Unknown skill";
   return decodeURIComponent(parsed.link.split("/").pop() ?? "");
 }
+
+/** Whether a link has no folder: only the repository, or one of its branches. */
+export function isWholeRepository(link: string): boolean {
+  const parsed = parseSkillLink(link);
+  // https: "" github.com owner repo tree branch folder
+  return parsed.ok && parsed.link.split("/").length <= 7;
+}

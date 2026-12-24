@@ -128,7 +128,7 @@ npm ci
 npm run dev
 ```
 
-It uses the API on `http://127.0.0.1:8410`. For another address, copy `.env.example` to `.env.local` and set `VITE_API_URL`. The four made-up examples work without the API.
+It uses the API on `http://127.0.0.1:8410`. For another address, copy `.env.example` to `.env.local` and set `VITE_API_URL`. The five made-up examples work without the API.
 
 ### Tests and evaluation
 
