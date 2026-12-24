@@ -15,7 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from app import ai, timing
-from app.cli import _name as skill_name  # the same name as on the command line
+from app.cli import _name as skill_name  # the same as on the command line
+from app.cli import _source as skill_source
 from app.fetch import (
     DownloadError,
     FetchError,
@@ -109,6 +110,7 @@ def analyze_link(link: str, target: Target | None = None) -> Outcome:
             actions=result.actions,
             unchecked_files=result.unchecked_files,
             ai_ran=result.ai_ran,
+            source=skill_source(skill),
         )
         body = response.model_dump_json().encode()
     except FetchError as error:

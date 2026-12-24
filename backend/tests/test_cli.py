@@ -6,7 +6,7 @@ from app import cli
 from app.ai import SkillFileError
 from app.fetch import InvalidLinkError, SkillFiles, SkippedEntry
 from app.pipeline import Analysis
-from app.schemas import Action, ActionType, Promise, Verdict
+from app.schemas import Action, ActionType, AnalyzeResponse, Promise, Verdict
 
 LINK = "https://github.com/octo/kit/tree/main/skills/tidy"
 FITS = Action(
@@ -89,6 +89,9 @@ def test_the_json_has_the_same_fields_as_the_api(answer, capsys):
     data = json.loads(capsys.readouterr().out)
     assert (data["skill"], data["verdict"], data["ai_ran"]) == ("tidy", "contradicts", True)
     assert data["actions"] == [BAD.model_dump(mode="json")]
+    assert set(AnalyzeResponse.model_fields) == set(data) - {"commit", "problem"}
+    assert data["source"] == {
+        "owner": "octo", "repo": "kit", "folder": "skills/tidy", "commit": "c" * 40}
     assert data["commit"] == "c" * 40
 
 

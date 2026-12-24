@@ -24,7 +24,7 @@ import { parseReport } from "./contract";
 import { createDemo, markSeen, START_MS, STAY_MS, wasSeen } from "./demo";
 import { CAMPAIGN_EXAMPLE, EXAMPLES, findExample } from "./examples";
 import { FAILURES, LINK_TO_FOLDER } from "./failures";
-import { parseSkillLink, skillName } from "./link";
+import { parseSkillLink, skillName, versionLink } from "./link";
 import {
   causeOf,
   explainVerdict,
@@ -36,7 +36,7 @@ import {
   VERDICTS,
 } from "./report";
 import { exampleHref, parseRoute, reportHref } from "./route";
-import type { Action, AnalyzeResponse, Verdict } from "./types";
+import type { Action, AnalyzeResponse, Source, Verdict } from "./types";
 
 const action = (over: Partial<Action> = {}): Action => ({
   type: "network_access",
@@ -55,6 +55,7 @@ const response = (over: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
   actions: [],
   unchecked_files: [],
   ai_ran: true,
+  source: null,
   ...over,
 });
 
@@ -127,6 +128,109 @@ describe("skillName", () => {
       "my skill",
     );
     expect(skillName("not a link")).toBe("Unknown skill");
+  });
+
+  it("does not take a branch or a commit for the name", () => {
+    expect(skillName("https://github.com/o/r/tree/main")).toBe("r");
+    expect(skillName(`https://github.com/o/r/tree/${"a1".repeat(20)}`)).toBe(
+      "r",
+    );
+  });
+});
+
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const source = (over: Partial<Source> = {}): Source => ({
+  owner: "octo",
+  repo: "kit",
+  folder: "skills/tidy",
+  commit: COMMIT,
+  ...over,
+});
+
+describe("versionLink", () => {
+  const base = `https://github.com/octo/kit/tree/${COMMIT}`;
+
+  it.each([
+    ["skills/tidy", `${base}/skills/tidy`],
+    ["", base],
+    ["a b/c#d?e%2F", `${base}/a%20b/c%23d%3Fe%252F`],
+    ["\u00fcber/\u202egnp", `${base}/%C3%BCber/%E2%80%AEgnp`],
+    ['"><img src=x>', `${base}/%22%3E%3Cimg%20src%3Dx%3E`],
+  ])("leads to the folder %j at the commit", (folder, link) => {
+    expect(versionLink(source({ folder }))).toBe(link);
+    // The same link opens the report, and survives the address of the page.
+    expect(parseSkillLink(link)).toEqual({ ok: true, link });
+    expect(parseRoute(reportHref(link))).toEqual({ screen: "report", link });
+  });
+
+  it.each<Partial<Source>>([
+    { owner: "octo/evil" },
+    { owner: "evil.example" },
+    { owner: "" },
+    { repo: ".." },
+    { repo: "kit.git" }, // the ending would be dropped, and lead elsewhere
+    { repo: "kit@evil.example" },
+    { commit: "main" },
+    { commit: "" },
+    { commit: COMMIT.slice(1) },
+    { commit: `${COMMIT}/..` },
+    { commit: COMMIT.toUpperCase() },
+    { folder: "../../other" },
+    { folder: "a/./b" },
+    { folder: "/a" },
+    { folder: "a//b" },
+    { folder: "a\\b" },
+    { folder: "a\nb" },
+    { folder: "\ud800" },
+    { folder: "x".repeat(2000) },
+  ])("refuses %j", (over) => {
+    expect(versionLink(source(over))).toBeNull();
+  });
+});
+
+describe("the version of a report", () => {
+  it("shows the commit, linked to that folder on GitHub", () => {
+    const page = html(response({ source: source() }));
+    expect(page).toContain(
+      `<a href="https://github.com/octo/kit/tree/${COMMIT}/skills/tidy" target="_blank" rel="noopener noreferrer">commit 0123456 on GitHub`,
+    );
+    expect(page).toContain("octo/kit/skills/tidy");
+    expect(page).toContain("only for one version");
+    expect(page).toContain("Copy report link");
+    expect(page).toContain('<p class="copied" role="status"></p>');
+  });
+
+  it("comes after the verdict", () => {
+    const page = html(response({ verdict: "contradicts", source: source() }));
+    expect(page.indexOf("Do not install")).toBeLessThan(
+      page.indexOf("commit 0123456"),
+    );
+  });
+
+  it.each([null, source({ owner: "evil.example/x" })])(
+    "is left out when it is not known (%#)",
+    (unknown) => {
+      const page = html(response({ source: unknown }));
+      expect(page).toContain("Matches the promise");
+      expect(page).not.toContain("Copy report link");
+      expect(page).not.toContain("commit");
+      expect(page).not.toContain("<a href=\"https:");
+    },
+  );
+
+  it("shows hidden characters of a folder", () => {
+    const page = html(response({ source: source({ folder: "a\u202eb" }) }));
+    expect(page).toContain("octo/kit/a[U+202E]b");
+  });
+
+  it("is never shown for a made-up example", () => {
+    for (const example of [...EXAMPLES, CAMPAIGN_EXAMPLE]) {
+      expect(example.source).toBeNull();
+      const page = html({ ...example, source: source() }, true);
+      expect(page).not.toContain("0123456");
+      expect(page).toContain("This example is made up");
+      expect(page).toContain("Copy example link");
+    }
   });
 });
 

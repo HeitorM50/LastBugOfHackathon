@@ -1,3 +1,5 @@
+import type { Source } from "./types";
+
 export type LinkResult =
   { ok: true; link: string } | { ok: false; message: string };
 
@@ -77,11 +79,38 @@ export function parseSkillLink(input: string): LinkResult {
   };
 }
 
+const COMMIT = /^[0-9a-f]{40}$/;
+
+/**
+ * The folder at the commit that was checked, on GitHub. SkillGap also takes it
+ * as the link of a skill. null unless it leads exactly there, because the parts
+ * come from an answer and the page links to the result.
+ */
+export function versionLink(source: Source): string | null {
+  const { owner, repo, folder, commit } = source;
+  if (!OWNER.test(owner) || !REPO.test(repo) || !COMMIT.test(commit)) {
+    return null;
+  }
+  const path = [owner, repo, "tree", commit];
+  if (folder) path.push(...folder.split("/"));
+  try {
+    const link = `https://github.com/${path.map(encodeURIComponent).join("/")}`;
+    const parsed = parseSkillLink(link);
+    return parsed.ok && parsed.link === link ? link : null;
+  } catch {
+    return null; // half of a character can't be encoded
+  }
+}
+
 /** The last part of a link, to name a skill before its report arrives. */
 export function skillName(link: string): string {
   const parsed = parseSkillLink(link);
   if (!parsed.ok) return "Unknown skill";
-  return decodeURIComponent(parsed.link.split("/").pop() ?? "");
+  // https: "" github.com owner repo tree branch folder
+  const parts = parsed.link.split("/");
+  // A branch or a commit is not the name of a skill.
+  const name = parts.length === 7 ? parts[4] : parts.pop();
+  return decodeURIComponent(name ?? "");
 }
 
 /** Whether a link has no folder: only the repository, or one of its branches. */

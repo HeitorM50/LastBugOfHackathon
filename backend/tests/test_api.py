@@ -107,6 +107,13 @@ def test_success_returns_the_contract(download, model):
     assert (result.skill, result.verdict, result.ai_ran) == ("tidy", "matches", True)
     assert result.promise.quote == "Tidies files."
     assert set(response.json()) == set(AnalyzeResponse.model_fields)
+    assert response.json()["source"] == {
+        "owner": "octo", "repo": "kit", "folder": "skills/tidy", "commit": "c" * 40}
+
+
+def test_a_whole_repository_has_no_folder(download, model):
+    download(subpath="")
+    assert (post().json()["skill"], post().json()["source"]["folder"]) == ("kit", "")
 
 
 @pytest.mark.parametrize(
