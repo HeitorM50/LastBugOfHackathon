@@ -19,6 +19,7 @@ from collections import ChainMap
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from app.extract_hidden import find_hidden
 from app.extract_js import analyze_js
 from app.extract_shell import analyze_shell
 from app.patterns import (
@@ -53,6 +54,9 @@ def extract_actions(files: dict[str, bytes]) -> Extraction:
     for path in sorted(files):
         try:
             actions, complete = _analyze_file(path, files[path])
+            if is_data(path, files[path]):  # text the agent may read and obey
+                hidden, clear = find_hidden(path, files[path])
+                actions, complete = actions + hidden, complete and clear
         except Exception:  # hostile input (deep nesting, odd codecs) must not crash
             actions, complete = [], False
         for action in actions:
