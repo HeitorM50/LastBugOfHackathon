@@ -1,12 +1,14 @@
 """Checks that AI quotes exist in the source files.
 
 The AI can invent a quote, so code looks each one up in the file and finds its
-line. Only spaces and line breaks may differ: any run of them counts as one
-space. Everything else must be exactly what the file says. A quote that is not
+line. Only two things may differ. Any run of spaces and line breaks counts as one
+space, and the Markdown marks ` and * may be missing, because models often leave them
+out. Everything else must be exactly what the file says. A quote that is not
 there never becomes an action. Neither does a quote from a file too big for the
 extractors to read.
 """
 
+import re
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -14,6 +16,9 @@ from dataclasses import dataclass
 from app.extract import MAX_FILE_BYTES
 from app.patterns import _excerpt, read_source
 from app.schemas import Action, ActionType
+
+
+_MARKS = re.compile(r"[`*]")
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,7 @@ class _Source:
                 self.numbers.append(number)
                 length += len(part) + 1
         self.text = " ".join(parts)
+        self._plain: str | None = None  # the text without marks, made when needed
 
     def find(self, quote: str) -> tuple[int, int] | None:
         """The line where the quote first starts and its position there, or None.
@@ -53,9 +59,24 @@ class _Source:
             return None
         position = self.text.find(wanted)
         if position < 0:
+            position = self._find_without_marks(wanted)
+        if position < 0:
             return None
         index = bisect_right(self.starts, position) - 1
         return self.numbers[index], position - self.starts[index]
+
+    def _find_without_marks(self, wanted: str) -> int:
+        """The position in the text of a quote that differs only in ` and *, or -1."""
+        if self._plain is None:
+            self._plain = _MARKS.sub("", self.text)
+        position = self._plain.find(_MARKS.sub("", wanted).strip())
+        if position < 0:
+            return -1
+        for mark in _MARKS.finditer(self.text):
+            if mark.start() > position:
+                break
+            position += 1  # one character that the plain text does not have
+        return position
 
     def column(self, number: int, offset: int) -> int:
         """Turn a position counted with single spaces into one in the real line."""
