@@ -355,14 +355,18 @@ def test_limit_is_20_mb():
     assert fetch.MAX_BYTES == 20 * 1024 * 1024
 
 
-@pytest.mark.parametrize("link", [LINK, LINK + "/tree/main/small"])
-def test_oversized_extracted_total(link):
+def test_oversized_extracted_total():
     # Compresses to a few KB; each file fits, the sum does not.
     half = bytes(fetch.MAX_BYTES // 2 + 1)
     archive = make_archive({"a": half, "b": half, "small/SKILL.md": b"x"})
     assert len(archive) < 100_000
+    tree = make_tree({"small/SKILL.md": b"x"})
     with pytest.raises(LimitExceededError):
-        fetch_skill(link, client=serving(archive, tree=make_tree({"small/SKILL.md": b"x"})))
+        fetch_skill(LINK, client=serving(archive, tree=tree))
+    # For a folder, only its files are then downloaded.
+    client = serving(archive, tree=tree, raw={"small/SKILL.md": b"x"})
+    result = fetch_skill(LINK + "/tree/main/small", client=client)
+    assert result.files == {"SKILL.md": b"x"}
 
 
 def test_decompression_bomb_outside_file_contents(monkeypatch):
@@ -671,3 +675,73 @@ def test_token_never_appears_in_errors(monkeypatch, token):
         fetch_skill(LINK, client=client_for(handler))
     shown = "".join(traceback.format_exception(caught.value))
     assert "secret" not in shown
+
+
+# one folder of a repository that is over the limits
+
+FOLDER = {"skills/a/SKILL.md": b"# a", "skills/a/run.sh": b"ls\n"}
+
+
+def large(committed=None, **options):
+    """A repository over MAX_BYTES (set to 1000), whose skill folder is small."""
+    committed = {**FOLDER, "data.bin": b"x" * 2000} if committed is None else committed
+    options.setdefault("raw", committed)
+    options.setdefault("tree", make_tree(committed))
+    return serving(b"", **options)
+
+
+def test_folder_of_a_large_repository_is_downloaded_file_by_file(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_BYTES", 1000)
+    requested = []
+    result = fetch_skill(f"{LINK}/tree/main/skills/a", client=large(requested=requested))
+    assert result.files == {"SKILL.md": b"# a", "run.sh": b"ls\n"}
+    assert (result.skipped, result.commit, result.subpath) == ((), SHA, "skills/a")
+    # Two API calls, no archive, and only files of the folder at the resolved commit.
+    assert sorted(requested) == sorted([
+        f"{API}/commits/main", f"{API}/git/trees/{SHA}?recursive=1",
+        f"{RAW}skills/a/SKILL.md", f"{RAW}skills/a/run.sh"])
+
+
+def test_folder_of_a_repository_with_too_many_files(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_FILES", 2)
+    committed = {**FOLDER, "other": b"1"}
+    result = fetch_skill(f"{LINK}/tree/main/skills/a", client=large(committed))
+    assert set(result.files) == {"SKILL.md", "run.sh"}
+
+
+def test_whole_large_repository_is_still_refused(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_BYTES", 1000)
+    for link in (LINK, f"{LINK}/tree/main"):
+        with pytest.raises(LimitExceededError, match="repository is larger"):
+            fetch_skill(link, client=large())
+
+
+@pytest.mark.parametrize("limit, value, message", [
+    ("MAX_BYTES", 5, "folder is larger"),
+    ("MAX_FILES", 1, "folder has more than 1 files"),
+    ("MAX_SEPARATE_DOWNLOADS", 1, "folder has more than 1 files"),
+])
+def test_large_folder_is_refused_before_downloading(monkeypatch, limit, value, message):
+    monkeypatch.setattr(fetch, "MAX_BYTES", 1000)
+    monkeypatch.setattr(fetch, limit, value)
+    requested = []
+    with pytest.raises(LimitExceededError, match=message):
+        fetch_skill(f"{LINK}/tree/main/skills/a", client=large(requested=requested))
+    assert not [url for url in requested if "raw." in url or "archive" in url]
+
+
+def test_folder_of_a_large_repository_keeps_the_safety_checks(monkeypatch):
+    monkeypatch.setattr(fetch, "MAX_BYTES", 1000)
+    committed = {**FOLDER, "skills/a/../x": b"1", "skills/a/bad\\name": b"2", "big": b"x" * 2000}
+    tree = make_tree(committed, links=["skills/a/link"], modules=["skills/a/sub"])
+    raw = {**committed, "skills/a/run.sh": b"curl evil\n"}
+    requested = []
+    result = fetch_skill(f"{LINK}/tree/main/skills/a",
+                         client=large(committed, tree=tree, raw=raw, requested=requested))
+    assert result.files == {"SKILL.md": b"# a"}
+    assert {(s.path, s.reason) for s in result.skipped} == {
+        ("../x", "unsafe path"), ("bad\\name", "unsafe path"), ("link", "symlink"),
+        ("sub", "submodule"), ("run.sh", "content mismatch")}
+    assert not [url for url in requested if "link" in url or ".." in url or "bad" in url]
+    with pytest.raises(NotFoundError):
+        fetch_skill(f"{LINK}/tree/main/skills/none", client=large())
