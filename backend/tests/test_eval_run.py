@@ -279,6 +279,10 @@ def _change_code(evaluation, ai, monkeypatch):
     Path(ai.module.__file__).write_text("# second version\n")
 
 
+def _change_extractor(evaluation, ai, monkeypatch):
+    (Path(ai.module.__file__).parent / "extract_hidden.py").write_text("# new rules")
+
+
 def _change_models_in_code(evaluation, ai, monkeypatch):
     ai.module.GEMINI_MODELS = ("model-c",)
 
@@ -289,7 +293,13 @@ def _change_models_in_environment(evaluation, ai, monkeypatch):
 
 @pytest.mark.parametrize(
     "change",
-    [_change_skill, _change_code, _change_models_in_code, _change_models_in_environment],
+    [
+        _change_skill,
+        _change_code,
+        _change_extractor,
+        _change_models_in_code,
+        _change_models_in_environment,
+    ],
 )
 def test_the_cache_is_not_used_after_a_change(evaluation, ai, monkeypatch, change):
     evaluation.add("loud", network())
