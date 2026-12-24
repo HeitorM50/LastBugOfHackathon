@@ -6,6 +6,7 @@ import {
   failedView,
   ReportRest,
   reportView,
+  clock,
   waitingText,
 } from "./components/Report";
 import {
@@ -361,6 +362,10 @@ describe("the made-up examples", () => {
 });
 
 describe("waitingText", () => {
+  it("shows how long it has been", () => {
+    expect([0, 9, 75, 300].map(clock)).toEqual(["0:00", "0:09", "1:15", "5:00"]);
+  });
+
   it("only says more time has passed when it has", () => {
     expect(waitingText(true, 0)).toBe(waitingText(false, 0));
     expect(waitingText(false, 5)).toContain("a minute to start");
@@ -549,6 +554,15 @@ describe("report", () => {
     expect(adviceFor(report).nextStep).toBe("Do not install");
     expect(firstPick(report)).toBe(1);
     expect(html(report)).toContain(PARTIAL.notice);
+  });
+
+  it("never sends people to a list that is not there", () => {
+    const empty = adviceFor(response({ verdict: "matches", actions: [] }));
+    expect(empty.nextStep).not.toContain("list");
+    expect(empty.detail).toContain("not a guarantee");
+    expect(
+      adviceFor(response({ verdict: "matches", actions: [action()] })).nextStep,
+    ).toBe(VERDICTS.matches.nextStep);
   });
 
   it("says nothing about the AI when it ran", () => {

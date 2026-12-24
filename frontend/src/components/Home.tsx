@@ -69,6 +69,22 @@ export function homeView(example: Example): View {
   };
 }
 
+/** Public skills for people who came without a link. Each one runs a check. */
+const REAL_SKILLS = [
+  {
+    name: "pdf",
+    owner: "Anthropic",
+    link: "https://github.com/anthropics/skills/tree/main/skills/pdf",
+  },
+  {
+    name: "gh-fix-ci",
+    owner: "OpenAI",
+    link: "https://github.com/openai/skills/tree/main/skills/.curated/gh-fix-ci",
+  },
+];
+
+const CODE = "https://github.com/HeitorM50/LastBugOfHackathon";
+
 function LinkForm({ example }: { example: Example }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +152,15 @@ function LinkForm({ example }: { example: Example }) {
           </a>
         </div>
       </div>
+      <p className="real">
+        No link at hand? Check a real skill:{" "}
+        {REAL_SKILLS.map(({ name, owner, link }, index) => (
+          <span key={link}>
+            {index > 0 && " or "}
+            <a href={reportHref(link)}>{name}</a> by {owner}
+          </span>
+        ))}
+      </p>
     </form>
   );
 }
@@ -200,6 +225,37 @@ export function HomeRest() {
             </li>
           ))}
         </ol>
+        <div className="how-more">
+          <div>
+            <h3>Who decides</h3>
+            <p>
+              Rules find the actions and their lines. AI (Gemini) reads what the
+              skill promises and says if each action fits. Code then checks that
+              every quote from the AI is really in the file, and a fixed rule
+              sets the verdict.
+            </p>
+            <p>
+              <a href={CODE} rel="noreferrer">
+                Read the code and the method
+              </a>
+            </p>
+          </div>
+          <div>
+            <h3>In your terminal or CI</h3>
+            <p>
+              The same check is a command. It ends with an error unless the
+              verdict is “Matches”, so it can stop a pull request.
+            </p>
+            <pre>
+              <code>skillgap check github.com/owner/repo</code>
+            </pre>
+            <p>
+              <a href={`${CODE}#command-line`} rel="noreferrer">
+                How to install it
+              </a>
+            </p>
+          </div>
+        </div>
       </section>
 
       <section className="results" aria-labelledby="campaign">

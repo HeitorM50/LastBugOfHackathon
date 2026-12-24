@@ -24,7 +24,7 @@ export const VERDICTS: Record<Verdict, VerdictCopy> = {
   contradicts: {
     title: "Contradicts the promise",
     nextStep: "Do not install",
-    detail: "The line in the cut is the reason.",
+    detail: "The line of code in the white band is the reason.",
     meaning: "The files do something that goes against the description.",
   },
   could_not_verify: {
@@ -96,13 +96,22 @@ export const PARTIAL = {
   noPromise: "Not read this time",
 };
 
+/** "Check the list" makes no sense when there is no list. */
+const NOTHING_FOUND = {
+  nextStep: "Read it, then decide",
+  detail:
+    "SkillGap found no action to show you. That is a good sign, not a guarantee.",
+};
+
 export function adviceFor({
   verdict,
+  actions,
   ai_ran,
-}: Pick<AnalyzeResponse, "verdict" | "ai_ran">): {
+}: Pick<AnalyzeResponse, "verdict" | "actions" | "ai_ran">): {
   nextStep: string;
   detail: string;
 } {
+  if (verdict === "matches" && actions.length === 0) return NOTHING_FOUND;
   return ai_ran || verdict !== "could_not_verify" ? VERDICTS[verdict] : PARTIAL;
 }
 

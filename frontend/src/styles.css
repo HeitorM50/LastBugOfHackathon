@@ -541,6 +541,17 @@ form label {
 .example a {
   font-weight: 700;
 }
+.real {
+  margin-top: 6px;
+}
+.real a {
+  font-weight: 700;
+}
+.elapsed {
+  margin-top: 6px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 .wrong {
   color: #b3170a;
   font-weight: 700;
@@ -863,6 +874,28 @@ pre.size-s {
   font-size: clamp(1.0625rem, 1.42vw, 1.5rem);
 }
 
+.how-more {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: 32px clamp(32px, 6vw, 110px);
+  margin-top: clamp(28px, 4vw, 60px);
+}
+.how .how-more h3 {
+  font-size: clamp(1.375rem, 2vw, 2rem);
+  font-stretch: 80%;
+  line-height: 1.1;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.how-more p,
+.how-more pre {
+  max-width: 34em;
+  margin-top: 10px;
+}
+.how-more a {
+  font-weight: 700;
+}
+
 .results-head {
   display: flex;
   flex-wrap: wrap;
@@ -1004,7 +1037,7 @@ pre.size-s {
         translate: 0 var(--shut);
       }
     }
-    .how h3 {
+    .how li h3 {
       animation: line-up linear both;
       animation-timeline: view(block);
       animation-range: entry 0% cover 38%;
@@ -1055,6 +1088,7 @@ pre.size-s {
   .version,
   .findings,
   .how li,
+  .how-more,
   .results li a {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1081,6 +1115,14 @@ pre.size-s {
   .content {
     padding-top: 10px;
     padding-bottom: 10px;
+  }
+  .scene:not(.scene-home) .content {
+    padding-top: 18px;
+    padding-bottom: 20px;
+  }
+  .real {
+    font-size: 0.9375rem;
+    line-height: 1.4;
   }
   .field {
     gap: 10px;
