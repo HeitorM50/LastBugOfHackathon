@@ -41,6 +41,9 @@ ATTEMPT_SECONDS = 20.0  # one request to one model
 TOTAL_SECONDS = 90.0  # one call to read_skill or judge_actions
 CONNECT_SECONDS = 5.0
 REST_SECONDS = 60.0  # how long a busy or silent model goes to the end of the line
+BUSY_SECONDS = 5.0  # wait before asking an overloaded model again
+MAX_TURNS = 3  # how many times the busy models are asked in one call
+MAX_WAIT_SECONDS = 45.0  # the longest wait for a model when none is left
 
 MAX_SKILL_CHARS = 200_000  # the main SKILL.md
 MAX_TEXT_CHARS = 300_000  # every instruction file together, SKILL.md included
@@ -57,6 +60,9 @@ _SAFE = re.compile(r"\bsafe(?:ly|ty)?\b", re.IGNORECASE)
 
 # Model name -> when its rest ends. Shared by the whole process.
 _resting: dict[str, float] = {}
+# Models without requests left, and when they get more.
+_spent: dict[str, float] = {}
+_DELAY = re.compile(r"(\d{1,9}(?:\.\d{1,9})?)s")
 
 
 class AIError(Exception):
@@ -426,6 +432,10 @@ def _judged(action: Action, fits: bool, reason: str) -> Action:
 class _ModelFailed(Exception):
     """This model gave nothing usable. The message never quotes the response."""
 
+    def __init__(self, message: str, busy: bool = False):
+        super().__init__(message)
+        self.busy = busy  # it may answer if it is asked again in a moment
+
 
 def _ask(
     prompt: str,
@@ -454,17 +464,38 @@ def _try_models(
     check: Callable[[_AnswerType], None],
 ) -> tuple[_AnswerType, str]:
     problem = "No AI model gave a usable answer"
-    failures = []
-    for model in _models():
-        if deadline - time.monotonic() < 1:
-            problem = "The AI took too long to answer"
+    failures: dict[str, str] = {}
+    models = _models()
+    for turn in range(MAX_TURNS):
+        busy = []  # these may answer in a moment
+        for model in models:
+            now = time.monotonic()
+            if deadline - now < 1:
+                problem = "The AI took too long to answer"
+                break
+            if _spent.get(model, now) > now:  # asking again would only waste time
+                failures[model] = "request limit reached"
+                busy.append(model)
+                continue
+            try:
+                raw = _call(client, model, key, body, deadline)
+                return _parse(raw, answer_type, check), model
+            except _ModelFailed as failure:
+                failures[model] = str(failure)
+                if failure.busy:
+                    busy.append(model)
+        now = time.monotonic()
+        wait = min((max(_spent.get(m, 0) - now, BUSY_SECONDS) for m in busy), default=None)
+        # A limit per minute is over soon. A limit per day is not worth the wait.
+        if wait is None or wait > MAX_WAIT_SECONDS or now + wait > deadline - 5:
             break
-        try:
-            raw = _call(client, model, key, body, deadline)
-            return _parse(raw, answer_type, check), model
-        except _ModelFailed as failure:
-            failures.append(f"{model}: {failure}")
-    details = f" ({'; '.join(failures)})" if failures else ""
+        if turn == MAX_TURNS - 1:
+            break
+        time.sleep(wait)
+        now = time.monotonic()
+        models = [model for model in busy if _spent.get(model, now) <= now]
+    details = "; ".join(f"{model}: {failure}" for model, failure in failures.items())
+    details = f" ({details})" if details else ""
     # Raised outside the except block, so it carries no trace of the request.
     raise AIError(f"{problem}{details}. Try again later.")
 
@@ -475,6 +506,19 @@ def _models() -> list[str]:
     models = dict.fromkeys(name for name in names if name) or DEFAULT_MODELS
     now = time.monotonic()
     return sorted(models, key=lambda model: _resting.get(model, now) > now)
+
+
+def _retry_after(raw: bytes) -> float:
+    """How long Gemini asks to wait after a 429."""
+    try:
+        for detail in json.loads(raw)["error"]["details"]:
+            found = _DELAY.fullmatch(str(detail.get("retryDelay", "")))
+            if found:
+                # At most one hour, so that a wrong answer cannot turn a model off.
+                return min(float(found[1]) + 1, 3600.0)
+    except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        pass
+    return REST_SECONDS
 
 
 def _read_key() -> str:
@@ -545,7 +589,10 @@ def _call(
         raise AIError("Gemini refused the server's API key.")
     if status in (429, 503):
         _resting[model] = time.monotonic() + REST_SECONDS
-        raise _ModelFailed("request limit reached" if status == 429 else "overloaded")
+        if status == 429:
+            _spent[model] = time.monotonic() + _retry_after(bytes(raw))
+            raise _ModelFailed("request limit reached", busy=True)
+        raise _ModelFailed("overloaded", busy=True)
     if status != 200:
         raise _ModelFailed(f"status {status}")
     return bytes(raw)
