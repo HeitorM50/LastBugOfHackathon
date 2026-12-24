@@ -5,20 +5,41 @@
 A success is the AnalyzeResponse of schemas.py. Every error has one shape:
 {"error": {"kind": "...", "message": "..."}}.
 
-The limits are per process, so run a single uvicorn worker.
+A request asks GitHub for the commit of its link. The report of that commit may
+be in the cache, or being written for someone else. Only otherwise does it take
+one of the places for an analysis.
+
+The limits and the cache are per process, so run a single uvicorn worker.
 """
 
+import asyncio
 import logging
+import math
 import os
 import threading
+import time
+from functools import partial
 
+import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app.worker import Limits, Outcome, analyze_link, failure, internal_failure, run_isolated
+from app import timing
+from app.cache import ReportCache
+from app.fetch import FetchError, Target, resolve_link
+from app.visitors import Window, address_of
+from app.worker import (
+    Limits,
+    Outcome,
+    analyze_link,
+    failure,
+    fetch_failure,
+    internal_failure,
+    run_isolated,
+)
 
 # Room for the download (60 s) and the two AI steps (90 s each) of one analysis,
 # with 30 s left for the rules.
@@ -28,8 +49,14 @@ LIMITS = Limits(
     memory_mb=int(os.environ.get("ANALYSIS_MEMORY_MB") or 200),
 )
 MAX_ANALYSES = int(os.environ.get("MAX_ANALYSES") or 2)  # at the same time
+MAX_WAITING = 6  # analyses that may wait for a place
+QUEUE_SECONDS = 20.0  # the longest wait for one
 MAX_BODY_BYTES = 8 * 1024  # a link is at most 2000 characters
 BUSY_RETRY_SECONDS = 30
+# Per visitor, which can be a whole office or school behind one address.
+WINDOW_SECONDS = 600
+VISITOR_REQUESTS = int(os.environ.get("VISITOR_REQUESTS") or 120)  # any answer
+VISITOR_ANALYSES = int(os.environ.get("VISITOR_ANALYSES") or 20)  # new reports
 LOCAL_ORIGINS = (  # the Vite servers of the frontend
     "http://localhost:5173",
     "http://localhost:4401",
@@ -39,6 +66,14 @@ LOCAL_ORIGINS = (  # the Vite servers of the frontend
 JOB = analyze_link
 
 _slots = threading.BoundedSemaphore(MAX_ANALYSES)
+_waiting = 0
+_waiting_lock = threading.Lock()
+# Only the event loop touches these, so they need no lock.
+_cache = ReportCache()
+_running: dict[tuple[str, ...], asyncio.Task[Outcome]] = {}
+_requests = Window(VISITOR_REQUESTS, WINDOW_SECONDS)
+_analyses = Window(VISITOR_ANALYSES, WINDOW_SECONDS)
+_github: httpx.Client | None = None
 _log = logging.getLogger("uvicorn.error")
 
 
@@ -54,6 +89,13 @@ def _response(outcome: Outcome, headers: dict[str, str] | None = None) -> Respon
 
 def _bad_request(status: int, message: str) -> Response:
     return _response(failure(status, "invalid_link", message))
+
+
+def _too_many(seconds: int) -> Response:
+    minutes = math.ceil(seconds / 60)
+    wait = "a minute" if minutes == 1 else f"{minutes} minutes"
+    message = f"Many skills were checked from your network. Try again in about {wait}."
+    return _response(failure(429, "rate_limited", message), {"Retry-After": str(seconds)})
 
 
 async def _read_link(request: Request) -> str | Response:
@@ -73,28 +115,105 @@ async def _read_link(request: Request) -> str | Response:
         return _bad_request(400, 'Send the link as {"link": "https://github.com/..."}.')
 
 
-def _analyze(link: str) -> Response:
-    if not _slots.acquire(blocking=False):
-        outcome = failure(
+def RESOLVE(link: str) -> Target:
+    """The commit of a link. One connection to GitHub serves every request."""
+    global _github
+    if _github is None:
+        _github = httpx.Client()
+    return resolve_link(link, client=_github)
+
+
+def _find(link: str) -> Target | Outcome:
+    try:
+        return RESOLVE(link)
+    except FetchError as error:
+        return fetch_failure(error)
+    except Exception as error:  # its message could hold anything: only the type
+        return internal_failure(type(error).__name__)
+
+
+def _wait_for_slot() -> bool:
+    """Take a place, waiting a little if there are not too many in line."""
+    global _waiting
+    if _slots.acquire(blocking=False):
+        return True
+    with _waiting_lock:
+        if _waiting >= MAX_WAITING:
+            return False
+        _waiting += 1
+    try:
+        return _slots.acquire(timeout=QUEUE_SECONDS)
+    finally:
+        with _waiting_lock:
+            _waiting -= 1
+
+
+def _analyze(link: str, target: Target) -> Outcome:
+    """One analysis. The place is taken and freed in this thread, whatever happens."""
+    started = time.monotonic()
+    if not _wait_for_slot():
+        return failure(
             503, "rate_limited", "Too many skills are being analyzed. Try again in a moment."
         )
-        return _response(outcome, {"Retry-After": str(BUSY_RETRY_SECONDS)})
+    queued = ("queue", time.monotonic() - started)
     try:
-        outcome = run_isolated(JOB, link, LIMITS)
+        outcome = run_isolated(partial(JOB, target=target), link, LIMITS)
     except Exception as error:  # no process could be started, for example
         outcome = internal_failure(type(error).__name__)
     finally:
         _slots.release()
+    total = ("total", time.monotonic() - started)
+    _log.info(
+        "analyze %s: %s", outcome.status, timing.describe((queued, *outcome.steps, total))
+    )
     if outcome.note:
         _log.warning("analyze %s: %s", outcome.status, outcome.note)
-    return _response(outcome)
+    return outcome
+
+
+def _finished(key: tuple[str, ...], task: asyncio.Task[Outcome]) -> None:
+    del _running[key]
+    if not task.cancelled() and task.exception() is None and task.result().cacheable:
+        _cache.put(key, task.result().body)
 
 
 async def analyze(request: Request) -> Response:
     link = await _read_link(request)
     if isinstance(link, Response):
         return link
-    return await run_in_threadpool(_analyze, link)  # other requests go on
+    visitor = address_of(request)
+    if seconds := _requests.take(visitor):
+        return _too_many(seconds)
+    started = time.monotonic()
+    target = await run_in_threadpool(_find, link)  # other requests go on
+    if isinstance(target, Outcome):
+        _log.warning("analyze %s: %s", target.status, target.note)
+        return _response(target)
+    github = time.monotonic() - started
+    # GitHub does not tell owners apart by case. The folder, it does.
+    key = (target.owner.lower(), target.repo, target.subpath, target.commit)
+    report = _cache.get(key)
+    if report is not None:
+        _log.info("analyze 200: from the cache, commit %.1fs", github)
+        return _response(Outcome(200, report))
+    task = _running.get(key)
+    mine = task is None
+    if mine:
+        if seconds := _analyses.take(visitor):
+            return _too_many(seconds)
+        task = asyncio.create_task(run_in_threadpool(_analyze, link, target))
+        _running[key] = task
+        task.add_done_callback(partial(_finished, key))
+    # Shielded: if this visitor leaves, the others still get the report.
+    outcome = await asyncio.shield(task)
+    _log.info(
+        "analyze %s: %s, commit %.1fs", outcome.status, "new" if mine else "shared", github
+    )
+    if outcome.status != 503:
+        return _response(outcome)
+    if mine:
+        _analyses.give_back(visitor)  # it did not run
+    return _response(outcome, {"Retry-After": str(BUSY_RETRY_SECONDS)})
 
 
 async def health() -> dict[str, str]:
@@ -106,8 +225,17 @@ async def _http_error(request: Request, error: HTTPException) -> Response:
     return _response(failure(error.status_code, kind, str(error.detail)), error.headers)
 
 
+def _without_address(record: logging.LogRecord) -> bool:
+    """Take the address of the caller out of a line of uvicorn's access log."""
+    if isinstance(record.args, tuple) and len(record.args) == 5:
+        record.args = ("-", *record.args[1:])
+    return True
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="SkillGap")
+    # Render makes uvicorn believe X-Forwarded-For, which would put visitors in the log.
+    logging.getLogger("uvicorn.access").addFilter(_without_address)
     origins = os.environ.get("CORS_ORIGINS", "").split(",")
     origins = [origin.strip().rstrip("/") for origin in origins if origin.strip()]
     app.add_middleware(

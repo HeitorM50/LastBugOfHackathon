@@ -25,8 +25,9 @@ export const FAILURES: Record<FailureKind, FailureCopy> = {
       "SkillGap can't read all of it. The limit counts the whole repository, even when the skill is one folder.",
     retry: false,
   },
+  // The server's message says who set the limit: GitHub's or the one per visitor.
   rate_limited: {
-    title: "GitHub needs a break",
+    title: "Too many checks for now",
     message:
       "Too many skills were checked in a short time. Wait a few minutes and try again.",
     retry: true,

@@ -8,6 +8,7 @@ nobody compared the actions with the promise.
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
+from app import timing
 from app.ai import (
     AIError,
     Judgement,
@@ -51,7 +52,8 @@ def analyze_files(
     """
     read, judge = read or read_skill, judge or judge_actions
     files = dict(files)
-    extraction = extract_actions(files)
+    with timing.step("rules"):
+        extraction = extract_actions(files)
     actions = extraction.actions
     unchecked = {*extraction.unchecked_files, *skipped}
     promise = Promise(summary="", quote="")

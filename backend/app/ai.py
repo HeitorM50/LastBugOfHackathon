@@ -24,6 +24,7 @@ from urllib.parse import quote as quote_url
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import timing
 from app.extract import MAX_FILE_BYTES, is_data
 from app.patterns import read_source
 from app.schemas import Action, ActionType, Promise
@@ -544,8 +545,11 @@ def _try_models(
                 continue
             try:
                 raw = _call(client, model, key, body, deadline)
-                return _parse(raw, answer_type, check), model
+                answer = _parse(raw, answer_type, check)
+                timing.add(f"{model} answered", time.monotonic() - now)
+                return answer, model
             except _ModelFailed as failure:
+                timing.add(f"{model} {failure}", time.monotonic() - now)
                 failures[model] = str(failure)
                 if failure.busy:
                     busy.append(model)
@@ -556,7 +560,8 @@ def _try_models(
             break
         if turn == MAX_TURNS - 1:
             break
-        time.sleep(wait)
+        with timing.step("waiting for a model"):
+            time.sleep(wait)
         now = time.monotonic()
         models = [model for model in busy if _spent.get(model, now) <= now]
     details = "; ".join(f"{model}: {failure}" for model, failure in failures.items())

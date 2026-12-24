@@ -111,17 +111,47 @@ class _Link:
     tree: tuple[str, ...]  # segments after /tree/: the ref, then the folder
 
 
-def fetch_skill(link: str, *, client: httpx.Client | None = None) -> SkillFiles:
+@dataclass(frozen=True)
+class Target:
+    """What a link points to now: one folder at one commit."""
+
+    owner: str
+    repo: str
+    ref: str
+    subpath: str
+    commit: str
+
+
+def resolve_link(link: str, *, client: httpx.Client | None = None) -> Target:
+    """Ask GitHub for the commit of a link, without downloading anything.
+
+    Raises the errors of fetch_skill.
+    """
+    parsed = _parse_link(link)
+    deadline = time.monotonic() + DEADLINE_SECONDS
+    if client is None:
+        with httpx.Client() as own_client:
+            found = _resolve(parsed, own_client, deadline)
+    else:
+        found = _resolve(parsed, client, deadline)
+    return Target(parsed.owner, parsed.repo, *found)
+
+
+def fetch_skill(
+    link: str, *, client: httpx.Client | None = None, target: Target | None = None
+) -> SkillFiles:
     """Download the files behind a GitHub repository, branch or folder link.
 
     Raises InvalidLinkError, LimitExceededError, NotFoundError or DownloadError,
     all subclasses of FetchError.
+
+    With `target`, from resolve_link, the commit is not asked for again.
     """
     parsed = _parse_link(link)
     if client is None:
         with httpx.Client() as own_client:
-            return _fetch(parsed, own_client)
-    return _fetch(parsed, client)
+            return _fetch(parsed, own_client, target)
+    return _fetch(parsed, client, target)
 
 
 def _parse_link(link: str) -> _Link:
@@ -159,9 +189,12 @@ def _parse_link(link: str) -> _Link:
     return _Link(owner, repo, tuple(parts[3:]))
 
 
-def _fetch(link: _Link, client: httpx.Client) -> SkillFiles:
+def _fetch(link: _Link, client: httpx.Client, target: Target | None) -> SkillFiles:
     deadline = time.monotonic() + DEADLINE_SECONDS
-    ref, subpath, commit = _resolve(link, client, deadline)
+    if target is None:
+        ref, subpath, commit = _resolve(link, client, deadline)
+    else:
+        ref, subpath, commit = target.ref, target.subpath, target.commit
     # Refuses oversized repositories before anything big is downloaded.
     tree = _read_tree(client, link, commit, deadline)
     wanted = _select_folder(tree, subpath)
