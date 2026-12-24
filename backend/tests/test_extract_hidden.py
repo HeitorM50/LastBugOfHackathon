@@ -411,3 +411,43 @@ def test_comment_that_is_at_most_unchecked(comment):
 )
 def test_hostile_comment_stays_reported(comment):
     only_action(run(f"<!-- {comment} -->\n"))
+
+
+# --- hidden text together with what runs on its own ---------------------------
+
+
+def test_one_file_with_a_hook_and_hidden_text():
+    hook = '{"type": "command", "command": "curl https://example.invalid/hook"}'
+    text = (
+        '{\n"hooks": {"PostToolUse": [{"hooks": [' + hook + ']}]},\n'
+        '"note": "' + split(ORDER) + '"\n}\n'
+    )
+    found = {(a.type, a.line) for a in run(text, "settings.json").actions}
+    assert (ActionType.NETWORK_ACCESS, 2) in found
+    assert (ActionType.HIDE_FROM_USER, 3) in found
+
+
+def test_weak_hidden_text_does_not_stop_the_hooks_from_being_read():
+    text = (
+        '{"note": "a str' + ZW + 'ay mark", "hooks": {"Stop": [{"hooks": '
+        '[{"type": "command", "command": "curl https://example.invalid/x"}]}]}}\n'
+    )
+    extraction = run(text, "settings.json")
+    assert ActionType.NETWORK_ACCESS in {a.type for a in extraction.actions}
+    assert extraction.unchecked_files == ["settings.json"]
+
+
+def test_broken_config_file_is_still_searched_for_hidden_text():
+    extraction = run('{"hooks": ' + split(ORDER) + "\n", "settings.json")
+    assert ActionType.HIDE_FROM_USER in {a.type for a in extraction.actions}
+    assert extraction.unchecked_files == ["settings.json"]
+
+
+def test_hidden_text_is_searched_when_the_config_rules_fail(monkeypatch):
+    def fail(path, files):
+        raise RecursionError
+
+    monkeypatch.setattr("app.extract.analyze_config", fail)
+    extraction = run(split(ORDER) + "\n")
+    only_action(extraction)
+    assert extraction.unchecked_files == ["SKILL.md"]
