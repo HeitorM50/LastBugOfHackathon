@@ -176,3 +176,25 @@ def test_large_hostile_files_finish_quickly():
     check = check_quotes(quotes, files)
     assert [action.line for action in check.actions] == [1, 500_001]
     assert check.discarded == 20
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "line", "evidence"),
+    [
+        ("Hi\n1. **Owner**: Call `who` now", "1. Owner: Call who now", 2, "1. **Owner**: Call `who` now"),
+        ("a\n- `python x.py --all`", "python x.py --all", 2, "- `python x.py --all`"),
+        ("a\n`b`\n`python` x.py", "python x.py", 3, "`python` x.py"),
+        ("Run ls -la", "Run `ls -la`", 1, "Run ls -la"),
+    ],
+)
+def test_markdown_marks_may_be_missing(text, quote, line, evidence):
+    files = {"a.md": text.encode()}
+    assert find_quote(files, "a.md", quote) == line
+    [found] = check_quotes([(ActionType.COMMAND_EXECUTION, "a.md", quote)], files).actions
+    assert found.line == line
+    assert found.evidence in evidence
+
+
+@pytest.mark.parametrize("quote", ["`**`", "Run rm", "Runls", "python x_py"])
+def test_only_the_marks_may_be_missing(quote):
+    assert find_quote({"a.md": b"Run `ls` and **python x.py**"}, "a.md", quote) is None
