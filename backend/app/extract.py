@@ -120,6 +120,33 @@ def _language(path: str, data: bytes) -> str | None:
     return None
 
 
+def is_data(path: str, data: bytes) -> bool:
+    """Text whose name is not one of a script, so an agent may read it as instructions.
+
+    The content does not count: with "#!/bin/sh" or "GIF89a" on top, plain orders
+    would look like a script or an image.
+    """
+    name = PurePosixPath(path).name.lower()
+    suffix = PurePosixPath(name).suffix
+    if b"\x00" in data or len(data) > MAX_FILE_BYTES:
+        return False
+    if suffix in _TEXT_SUFFIXES:
+        return True
+    if (
+        suffix in _PYTHON_SUFFIXES
+        or suffix in _JS_SUFFIXES
+        or suffix in _SHELL_SUFFIXES
+        or suffix in _OTHER_SCRIPT_SUFFIXES
+        or name in _OTHER_SCRIPT_NAMES
+    ):
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _analyze_file(path: str, data: bytes) -> tuple[list[Action], bool]:
     """Return the actions of one file and whether it was fully verified."""
     if data.startswith(_LFS_POINTER):  # the real file was never downloaded

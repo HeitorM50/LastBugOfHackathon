@@ -6,7 +6,7 @@ the AI. No file of a skill is ever executed.
 
 AI answers are kept in eval/.cache/, so that a run stopped by the request quota
 continues where it stopped. The key changes with the files of the skill, the code
-of app/ai.py and GEMINI_MODELS.
+of app/ai.py, extract.py and verdict.py, and GEMINI_MODELS.
 """
 
 import argparse
@@ -112,55 +112,51 @@ class Model:
     def __init__(self, cache_dir: Path):
         # Imported here, so that --rules-only needs neither module.
         self.ai = importlib.import_module("app.ai")
-        self.verify = importlib.import_module("app.verify")
+        self.pipeline = importlib.import_module("app.pipeline")
         self.cache_dir = cache_dir
-        self.code = hashlib.sha256(Path(self.ai.__file__).read_bytes()).hexdigest()
+        # The files that decide what is asked and what is kept.
+        folder = Path(self.ai.__file__).parent
+        code = [folder / name for name in ("ai.py", "extract.py", "verdict.py")]
+        self.code = hashlib.sha256(
+            b"\0".join(path.read_bytes() for path in code if path.exists())
+        ).hexdigest()
 
-    def judge(
-        self, files: dict[str, bytes], found: list[Action], unchecked: list[str]
-    ) -> Answer:
-        """Raises app.ai.AIError when every model failed."""
-        reading = self._read(files)
-        promise = Promise.model_validate(reading["promise"])
-        instructions = [
-            (ActionType(kind), file, quote) for kind, file, quote in reading["instructions"]
-        ]
-        check = self.verify.check_quotes(instructions, files)
-        quotes, discarded = len(instructions), check.discarded
+    def judge(self, files: dict[str, bytes], skipped: list[str]) -> Answer:
+        """The same steps as the product. Raises AIError when every model failed."""
+        result = self.pipeline.analyze_files(
+            files,
+            skipped,
+            read=self._read,
+            judge=lambda promise, actions: self._judge(files, promise, actions),
+        )
+        if not result.ai_ran:
+            raise self.ai.AIError(result.problem)
+        return Answer(result.verdict, result.models, result.quotes, result.discarded)
 
-        if promise.quote:
-            quotes += 1
-            if not self._promised(files, promise.quote):
-                discarded += 1
-                promise = promise.model_copy(update={"quote": ""})
-
-        judgement = self._judge(files, promise, [*found, *check.actions])
-        actions = [Action.model_validate(item) for item in judgement["actions"]]
-        models = dict.fromkeys(m for m in (reading["model"], judgement["model"]) if m)
-        verdict = decide_verdict(actions, unchecked)
-        return Answer(verdict, tuple(models), quotes, discarded)
-
-    def _promised(self, files: dict[str, bytes], quote: str) -> bool:
-        """The promise is what SKILL.md says, so the quote has to be there."""
-        found = [path for path in files if path.lower().split("/")[-1] == "skill.md"]
-        # The one closest to the root, which is the one the AI read.
-        path = min(found, key=lambda path: path.count("/"), default="")
-        return self.verify.find_quote(files, path, quote) is not None
-
-    def _read(self, files: dict[str, bytes]) -> dict:
+    def _read(self, files: dict[str, bytes]):
         def ask():
             reading = self.ai.read_skill(files)
             return {
                 "promise": reading.promise.model_dump(),
                 "instructions": [list(item) for item in reading.instructions],
                 "model": reading.model,
+                "main": reading.main,
+                "unread": list(reading.unread),
             }
 
-        return self._cached("read", files, None, ask)
+        kept = self._cached("read", files, None, ask)
+        return self.ai.Reading(
+            Promise.model_validate(kept["promise"]),
+            [
+                self.ai.Instruction(ActionType(kind), file, quote)
+                for kind, file, quote in kept["instructions"]
+            ],
+            kept["model"],
+            kept["main"],
+            tuple(kept["unread"]),
+        )
 
-    def _judge(
-        self, files: dict[str, bytes], promise: Promise, actions: list[Action]
-    ) -> dict:
+    def _judge(self, files: dict[str, bytes], promise: Promise, actions: list[Action]):
         def ask():
             judgement = self.ai.judge_actions(promise, actions)
             return {
@@ -169,7 +165,10 @@ class Model:
             }
 
         given = [promise.model_dump(), [a.model_dump(mode="json") for a in actions]]
-        return self._cached("judge", files, given, ask)
+        kept = self._cached("judge", files, given, ask)
+        return self.ai.Judgement(
+            [Action.model_validate(item) for item in kept["actions"]], kept["model"]
+        )
 
     def _cached(self, step: str, files: dict[str, bytes], given: object, ask) -> dict:
         """The stored answer for this exact question, or a new one from ask()."""
@@ -208,7 +207,7 @@ def run_case(case: Case, root: Path, client: httpx.Client, model: Model | None) 
     if model is None:
         return Result(case, rules)
     try:
-        return Result(case, rules, model.judge(files, extraction.actions, unchecked))
+        return Result(case, rules, model.judge(files, skipped))
     except model.ai.AIError as error:
         return Result(case, rules, error=str(error))
 
