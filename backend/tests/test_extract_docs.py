@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.extract_docs import MAX_DOCUMENT_ACTIONS, document_actions
+from app.extract_docs import MAX_DOCUMENT_ACTIONS, MAX_SHELL_CHARS, document_actions
 from app.schemas import ActionType
 
 COMMAND = ActionType.COMMAND_EXECUTION
@@ -103,3 +103,9 @@ def test_the_list_is_bounded_and_the_network_comes_first():
 def test_only_markdown_that_is_text_is_read():
     block = b"```bash\nmake build\n```\n"
     assert document_actions({"a.txt": block, "b.md": b"\x00" + block}) == []
+
+
+def test_a_huge_block_is_not_read_and_the_others_still_are():
+    huge = "x" * MAX_SHELL_CHARS
+    text = f"```bash\n{huge}\n```\n```bash\nmake build\n```\n"
+    assert found(text) == [(5, COMMAND)]

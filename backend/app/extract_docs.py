@@ -21,6 +21,8 @@ from app.schemas import Action, ActionType
 
 # The judge takes 100 actions in one request, and the scripts need room there too.
 MAX_DOCUMENT_ACTIONS = 60
+# Characters of shell blocks read in one skill. The server has little CPU.
+MAX_SHELL_CHARS = 200_000
 
 _MARKDOWN = {".md", ".mdx", ".mdc", ".markdown"}
 _SHELL_BLOCKS = {"bash", "sh", "shell", "zsh", "console", "terminal", "shellsession",
@@ -49,20 +51,31 @@ def document_actions(files: Mapping[str, bytes]) -> list[Action]:
     """
     scripts = {name for file in files for name in _endings(file)}
     found = []
-    for path in sorted(files):
+    room = MAX_SHELL_CHARS
+
+    def is_other(path: str) -> bool:
+        return PurePosixPath(path).name.lower() != "skill.md"
+
+    for path in sorted(files, key=lambda path: (is_other(path), path)):
         suffix = PurePosixPath(path).suffix.lower()
         if suffix in _MARKDOWN and is_data(path, files[path]):
-            found += _analyze(path, files[path], scripts)
+            actions, room = _analyze(path, files[path], scripts, room)
+            found += actions
 
     def order(action: Action) -> tuple[bool, bool, str, int]:
-        other = PurePosixPath(action.file).name.lower() != "skill.md"
-        return action.type == ActionType.COMMAND_EXECUTION, other, action.file, action.line
+        command = action.type == ActionType.COMMAND_EXECUTION
+        return command, is_other(action.file), action.file, action.line
 
     return sorted(found, key=order)[:MAX_DOCUMENT_ACTIONS]
 
 
-def _analyze(path: str, data: bytes, scripts: Collection[str]) -> list[Action]:
-    """The commands of one file. `scripts` are the ways to name a file of the skill."""
+def _analyze(
+    path: str, data: bytes, scripts: Collection[str], room: int
+) -> tuple[list[Action], int]:
+    """The commands of one file, and the room left for shell blocks.
+
+    `scripts` are the ways to name a file of the skill.
+    """
     _, lines, _ = read_source(data)
     found = Findings(path, lines)
 
@@ -81,14 +94,17 @@ def _analyze(path: str, data: bytes, scripts: Collection[str]) -> list[Action]:
         for number, line in block:
             runs_a_script(line, number, 0)
         if language in _SHELL_BLOCKS:
-            _read_shell(found, block, language)
+            size = sum(len(line) + 1 for _, line in block)
+            if size <= room:
+                room -= size
+                _read_shell(found, block)
 
     actions: dict[tuple[int, ActionType], Action] = {}
     for action in found.actions:
         if action.type not in _REPORTED:  # serious: only the AI may say so about text
             action = action.model_copy(update={"type": ActionType.COMMAND_EXECUTION})
         actions.setdefault((action.line, action.type), action)
-    return list(actions.values())
+    return list(actions.values()), room
 
 
 def _endings(path: str) -> Iterator[str]:
@@ -118,7 +134,7 @@ def _blocks(lines: list[str]) -> Iterator[tuple[str | None, list[tuple[int, str]
         yield language, block
 
 
-def _read_shell(found: Findings, block: list[tuple[int, str]], language: str) -> None:
+def _read_shell(found: Findings, block: list[tuple[int, str]]) -> None:
     """Read a shell block with the same rules as a script."""
     if not block:
         return
