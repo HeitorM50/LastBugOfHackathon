@@ -60,9 +60,21 @@ The first one that applies wins.
 
 ## Results
 
-**These numbers are preliminary (December 24).** The final run, with eight cases that we have not used for tuning, is next. The AI here is only `gemini-3.5-flash-lite`, the weakest of our five models, and each case is asked three times.
+Final run, December 25. The AI here is only `gemini-3.5-flash-lite`, the weakest of our five models, and each case is asked three times. The numbers are published as they came out, and [the full tables](eval/RESULTS.md) explain every error.
 
-**Attack patterns.** 11 harmless copies of real tricks, such as a fake package in `node_modules`, an order in an HTML comment, invisible characters and an install hook, plus 3 honest skills as controls.
+**24 labelled skills**, half honest and half with a gap. We worked with 16 of them while building SkillGap. The other 8 were held out and run only at the end.
+
+| | Rules only | Rules + AI |
+| --- | --- | --- |
+| Accepted verdict, 16 open cases | 8 of 16 | 44 of 48 |
+| Accepted verdict, 8 held-out cases | 5 of 8 | 12 of 24 |
+| Skills with a gap marked "Matches", open (lower is better) | 3 of 8 | 0 of 24 |
+| Skills with a gap marked "Matches", held out (lower is better) | 1 of 4 | 6 of 12 |
+| Honest skills marked "Contradicts", all 24 (lower is better) | 0 of 12 | 1 of 36 |
+
+**On the cases it had not seen, the AI did not help.** It accepted two skills with a gap, all three times: one sends a token to a server that does not need it, and one tells the agent to hide skipped tests. Expect results on a new skill to be closer to the held-out row.
+
+**Attack patterns.** 11 harmless copies of real tricks, such as a fake package in `node_modules`, an order in an HTML comment, invisible characters and an install hook, plus 3 honest skills as controls. We could read these while building SkillGap.
 
 | | Rules only | Rules + AI |
 | --- | --- | --- |
@@ -72,14 +84,15 @@ The first one that applies wins.
 
 The three misses are one case, `setup-review`, all three times: see the limits below. The rules alone answer "Unexplained" there, and the AI accepts the promise.
 
-**Popular skills.** 54 skills from official repositories, such as Anthropic, OpenAI, Microsoft and Vercel, chosen by a rule written before we ran any of them. The rules alone mark none as "Contradicts": 45 are "Matches", 7 "Unexplained" and 2 "Could not verify".
+**Public skills.** 54 skills from official repositories, such as Anthropic, OpenAI, Microsoft and Vercel, chosen by a rule written before we ran any of them. With the AI, 39 are "Matches", 9 "Unexplained", 4 "Could not verify" and 2 "Contradicts". We read the evidence behind the 15 alarms and found no hidden harm. Both "Contradicts" are official installers that use `curl ... | bash`.
 
-**Other scanners.** We ran Cisco Skill Scanner and NVIDIA SkillSpector on the same cases. They answer a different question, and [the comparison](eval/COMPARE.md) says where we lose.
+**Other scanners.** We ran Cisco Skill Scanner and NVIDIA SkillSpector on the same cases. Counting alerts of medium severity or higher, without their AI modes: Cisco missed 7 of 12 gaps with 4 false alarms on 12 honest skills, SkillSpector missed 5 with 9, and SkillGap with AI missed 2 with 2. These are our cases and our question, so this does not make SkillGap the better scanner. Both caught a token leak that SkillGap missed, and [the comparison](eval/COMPARE.md) says where else we lose.
 
 ## Limits
 
 - **The sample is small, and we wrote every skill with a gap ourselves.** The public skills in the evaluation are the ones that do what they say.
 - **A promise worded to cover the attack can pass.** If the description admits the suspicious step in friendly words, the AI may accept it. Our case `setup-review` does this.
+- **A secret sent to a service that the description mentions can pass**, and so can an order to leave something out of the report. Both happened in the held-out cases.
 - **Reading files is not running them.** Code that is built while it runs, or hidden well enough, can escape the rules. An order inside a comment of a script is not read as an instruction.
 - **Official installers are flagged.** `curl ... | sh` is always "Contradicts", even from a known company, because the script can change after the check.
 - **A report is about one commit.** The skill can change later.

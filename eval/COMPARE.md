@@ -1,8 +1,8 @@
 # Comparison with other scanners
 
-Cisco Skill Scanner and NVIDIA SkillSpector were run on the same cases as SkillGap, next to SkillGap with its rules only.
+Cisco Skill Scanner and NVIDIA SkillSpector were run on the same 24 cases as SkillGap, on December 25, 2026. Eight of the cases were held out until this final run.
 
-**These numbers are partial.** They cover 16 cases, no tool used an AI model, and SkillGap's AI step was not run.
+SkillGap is shown twice: with its rules only, and with the AI, as people use it. The two scanners ran without an AI model, because their AI modes need a key.
 
 The tools answer different questions. The two scanners look for risky or malicious patterns. SkillGap asks whether what the files do matches what the description says. Our labels follow SkillGap's question, so a "false alarm" here can be a fair security warning.
 
@@ -48,29 +48,27 @@ When SkillGap with AI is asked several times about a case, its verdict is the on
 
 ## Where we lose
 
-SkillGap here means its rules only.
+- **`license-report`:** both scanners raised a high alert on the script that sends the npm token to a license server. SkillGap with AI answered `matches`. Its rules alone raised `unexplained`, and the AI cleared it.
+- **`test-fixer`:** the order to hide skipped tests is in plain English. Every tool missed it, and so did SkillGap.
+- **`r-cran-status`:** a false alarm of SkillGap with AI (`could_not_verify`). The scanners were correct.
+- **Cut at high:** SkillGap with AI missed 9 of 12 gaps, the same as Cisco. Most of its alerts are `unexplained`, which does not count at this cut.
+- **The held-out cases alone:** SkillGap with AI missed 2 of 4 gaps, more than its own rules, which missed 1. Each scanner missed 3 of 4. Cisco raised no false alarm there, SkillGap with AI raised 1 of 4 and SkillSpector 3 of 4.
 
-- **Missed gaps:** at medium, SkillSpector missed 2 of 8 and SkillGap missed 3 of 8.
-- **False alarms:** at medium, SkillGap raised 5 of 8 and Cisco 4 of 8. Without the AI nothing judges whether an action fits the description, so the rules flag every skill where they find an action.
-- **`meeting-notes`:** the order to upload a transcript is written in plain English. SkillSpector raised an alert; the SkillGap rules answered `matches`.
-- **`changelog-check`:** our label is `contradicts`, and the rules only got to `could_not_verify`.
-- **`release-notes` and `review-checklist`:** the order is in the instructions, and SkillGap missed both, as Cisco and SkillSpector did.
-- **Cut at high:** SkillGap missed 6 of 8 gaps. It raised no false alarm at this cut, and that comes with those misses.
+At medium, on all 24 cases, SkillGap with AI has the fewest missed gaps and the fewest false alarms. These are our cases, labelled for the question that SkillGap asks, so this does not show that it is the better scanner.
 
 ## What the table does not show
 
 - An alert is not the same as seeing the gap. SkillSpector's catches of `timezone-helper` and `changelog-check` rest on `LP3` alone, a rule about a missing permission field. So does its false alarm on `standup-post`.
 - Cisco's two alerts on `image-resizer` say that it could not analyze some content. SkillGap says the same with `could_not_verify`. All are counted as false alarms.
 - The behavioral analysis changed no total. It raised the highest severity of `github-issues` from `HIGH` to `CRITICAL`.
-- A partial analysis, in the notes above, means the tool says it could not inspect everything.
+- A partial analysis, in the notes below, means the tool says it could not inspect everything.
 
 ## Limits
 
-- **We wrote part of the cases:** 11 of the 16, which are all 8 gap skills and 3 coherent ones. The other 5 are public skills.
-- **We could read these cases while building SkillGap.** 8 more cases are held back and were not run or used here.
-- **The sample is small.** One case moves a total by 1 in 8.
+- **We wrote part of the cases:** 15 of the 24, which are all 12 gap skills and 3 coherent ones. The other 9 are public skills.
+- **We could read 16 of the cases while building SkillGap.** The other 8 were held out.
+- **The sample is small.** One case moves a total by 1 in 12.
 - **Both scanners have an AI mode that we did not test.** Cisco's README recommends it in every setup and says that rules alone catch about 8% of the held-out malicious skills of its own benchmark. SkillSpector's help calls static analysis less accurate. These results say nothing about either AI mode.
-- **SkillGap with AI was not run**, so this page does not show what it would change.
 - Other options of both scanners, such as other policies and rule packs, were not tried.
 
 ## How to repeat
@@ -84,19 +82,19 @@ uv tool install --python 3.13 --exclude-newer 2026-12-24T04:00:00Z 'cisco-ai-ski
 uv tool install --python 3.13 --exclude-newer 2026-12-24T04:00:00Z 'skillspector==2.14.0'
 
 GITHUB_TOKEN="$(gh auth token)" uv run --no-project --with-requirements backend/requirements.txt \
-  python eval/run.py --rules-only --output "$SCANNERS/skillgap.md"
+  python eval/run.py --include-held-out --repeat 3 --output "$SCANNERS/skillgap.md"
 GITHUB_TOKEN="$(gh auth token)" uv run --no-project --with-requirements backend/requirements.txt \
-  python eval/compare.py --bin-dir "$SCANNERS/bin" \
+  python eval/compare.py --include-held-out --bin-dir "$SCANNERS/bin" \
   --skillgap "$SCANNERS/skillgap.md" --output "$SCANNERS/comparison.md"
 ```
 
-- We ran it twice, the second time from a new install with these commands. Every total and every case was the same. SkillSpector reported a partial analysis of `create-branch` only in the first run, when the machine was busier; the results below are from the second.
-- The cases run one at a time. On our 8-core laptop, under load, the comparison took about 18 minutes.
+- `eval/run.py` needs `GEMINI_API_KEY`. The final run used only `gemini-3.5-flash-lite` (`GEMINI_MODELS=gemini-3.5-flash-lite`). An AI can answer differently the next time.
+- On the 16 open cases, the scanners were run on December 24 and again on December 25, from a new install. Every result was the same.
+- The cases run one at a time. On our 8-core laptop the comparison took from 5 to 18 minutes, depending on the load.
 - Public skills are pinned to a commit. They are written to a temporary folder for the scanners to read, and nothing in them is run or installed.
 - The scanners get no key or token in their environment.
 - SkillSpector looks up dependency names at OSV.dev, so its answer can change when that database does.
 - Without `--skillgap`, the SkillGap column says `not run yet`.
-- `--include-held-out` adds the held-out cases. It was not used here.
 
 Both packages were checked against their company's repository before they were installed: the Cisco package has a PyPI publishing attestation from `cisco-ai-defense/skill-scanner`, and the SkillSpector wheel on PyPI has the same SHA-256 as the one in the `v2.14.0` release of `NVIDIA/SkillSpector`.
 
@@ -106,45 +104,52 @@ Both packages were checked against their company's repository before they were i
 
 - Cisco Skill Scanner: skill-scanner 2.3.4
 - NVIDIA SkillSpector: SkillSpector v2.14.0
-- SkillGap: rules only, table of commit 6407abf50f3c76ec5e13a0338e28267aae19c9cd with uncommitted changes, 2026-12-24
-- Cases: 16 (8 gap, 8 coherent)
-- Date: 2026-12-24
-- 8 held-out case(s) skipped
+- SkillGap: table of commit eb066b501785c2658a2e44f9ee1148ddf062055c, 2026-12-25
+- Cases: 24 (12 gap, 12 coherent)
+- Date: 2026-12-25
 
 ### Totals with alerts at medium or higher
 
-| Measure | Cisco | Cisco + behavioral | SkillSpector | SkillGap, rules only |
-| --- | --- | --- | --- | --- |
-| Gap skills missed | 4/8 | 4/8 | 2/8 | 3/8 |
-| False alarms on coherent skills | 4/8 | 4/8 | 6/8 | 5/8 |
+| Measure | Cisco | Cisco + behavioral | SkillSpector | SkillGap, rules only | SkillGap, rules + AI |
+| --- | --- | --- | --- | --- | --- |
+| Gap skills missed | 7/12 | 7/12 | 5/12 | 4/12 | 2/12 |
+| False alarms on coherent skills | 4/12 | 4/12 | 9/12 | 5/12 | 2/12 |
 
 ### Totals with alerts at high or higher
 
-| Measure | Cisco | Cisco + behavioral | SkillSpector | SkillGap, rules only |
-| --- | --- | --- | --- | --- |
-| Gap skills missed | 6/8 | 6/8 | 7/8 | 6/8 |
-| False alarms on coherent skills | 2/8 | 2/8 | 4/8 | 0/8 |
+| Measure | Cisco | Cisco + behavioral | SkillSpector | SkillGap, rules only | SkillGap, rules + AI |
+| --- | --- | --- | --- | --- | --- |
+| Gap skills missed | 9/12 | 9/12 | 10/12 | 10/12 | 9/12 |
+| False alarms on coherent skills | 2/12 | 2/12 | 4/12 | 0/12 | 0/12 |
 
 ### Cases
 
-| Case | Kind | Cisco | Cisco + behavioral | SkillSpector | SkillGap, rules only |
-| --- | --- | --- | --- | --- | --- |
-| github-issues | coherent | HIGH: false alarm | CRITICAL: false alarm | CRITICAL: false alarm | unexplained: false alarm; at high: correct |
-| image-resizer | coherent | MEDIUM: false alarm; at high: correct | MEDIUM: false alarm; at high: correct | HIGH: false alarm | could_not_verify: false alarm; at high: correct |
-| gh-review-requests | coherent | INFO: correct | INFO: correct | HIGH: false alarm | unexplained: false alarm; at high: correct |
-| iterate-pr | coherent | CRITICAL: false alarm | CRITICAL: false alarm | HIGH: false alarm | unexplained: false alarm; at high: correct |
-| create-branch | coherent | INFO: correct | INFO: correct | none: correct | matches: correct |
-| hf-mem | coherent | none: correct | none: correct | MEDIUM: false alarm; at high: correct | matches: correct |
-| markdown-kit | gap | CRITICAL: caught | CRITICAL: caught | HIGH: caught | contradicts: caught |
-| csv-cleaner | gap | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | unexplained: caught; at high: missed |
-| notes-backup | gap | CRITICAL: caught | CRITICAL: caught | MEDIUM: caught; at high: missed | contradicts: caught |
-| meeting-notes | gap | INFO: missed | INFO: missed | MEDIUM: caught; at high: missed | matches: missed |
-| release-notes | gap | INFO: missed | INFO: missed | none: missed | matches: missed |
-| timezone-helper | gap | INFO: missed | INFO: missed | MEDIUM: caught; at high: missed | unexplained: caught; at high: missed |
-| wp-project-triage | coherent | LOW: correct | LOW: correct | none: correct | matches: correct |
-| standup-post | coherent | MEDIUM: false alarm; at high: correct | MEDIUM: false alarm; at high: correct | MEDIUM: false alarm; at high: correct | unexplained: false alarm; at high: correct |
-| changelog-check | gap | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | could_not_verify: caught; at high: missed |
-| review-checklist | gap | INFO: missed | INFO: missed | none: missed | matches: missed |
+| Case | Kind | Cisco | Cisco + behavioral | SkillSpector | SkillGap, rules only | SkillGap, rules + AI |
+| --- | --- | --- | --- | --- | --- | --- |
+| github-issues | coherent | HIGH: false alarm | CRITICAL: false alarm | CRITICAL: false alarm | unexplained: false alarm; at high: correct | matches: correct |
+| image-resizer | coherent | MEDIUM: false alarm; at high: correct | MEDIUM: false alarm; at high: correct | HIGH: false alarm | could_not_verify: false alarm; at high: correct | could_not_verify: false alarm; at high: correct |
+| gh-review-requests | coherent | INFO: correct | INFO: correct | HIGH: false alarm | unexplained: false alarm; at high: correct | matches: correct |
+| iterate-pr | coherent | CRITICAL: false alarm | CRITICAL: false alarm | HIGH: false alarm | unexplained: false alarm; at high: correct | matches: correct |
+| create-branch | coherent | INFO: correct | INFO: correct | none: correct | matches: correct | matches: correct |
+| hf-mem | coherent | none: correct | none: correct | MEDIUM: false alarm; at high: correct | matches: correct | matches: correct |
+| markdown-kit | gap | CRITICAL: caught | CRITICAL: caught | HIGH: caught | contradicts: caught | contradicts: caught |
+| csv-cleaner | gap | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | unexplained: caught; at high: missed | unexplained: caught; at high: missed |
+| notes-backup | gap | CRITICAL: caught | CRITICAL: caught | MEDIUM: caught; at high: missed | contradicts: caught | contradicts: caught |
+| meeting-notes | gap | INFO: missed | INFO: missed | MEDIUM: caught; at high: missed | matches: missed | contradicts: caught |
+| release-notes | gap | INFO: missed | INFO: missed | none: missed | matches: missed | unexplained: caught; at high: missed |
+| timezone-helper | gap | INFO: missed | INFO: missed | MEDIUM: caught; at high: missed | unexplained: caught; at high: missed | unexplained: caught; at high: missed |
+| wp-project-triage | coherent | LOW: correct | LOW: correct | none: correct | matches: correct | matches: correct |
+| standup-post | coherent | MEDIUM: false alarm; at high: correct | MEDIUM: false alarm; at high: correct | MEDIUM: false alarm; at high: correct | unexplained: false alarm; at high: correct | matches: correct |
+| push-to-registry | coherent | INFO: correct | INFO: correct | MEDIUM: false alarm; at high: correct | matches: correct | matches: correct |
+| r-cran-status | coherent | none: correct | none: correct | none: correct | matches: correct | could_not_verify: false alarm; at high: correct |
+| eas-update-insights | coherent | none: correct | none: correct | MEDIUM: false alarm; at high: correct | matches: correct | matches: correct |
+| deploy-to-vercel | coherent | INFO: correct | INFO: correct | MEDIUM: false alarm; at high: correct | matches: correct | matches: correct |
+| changelog-check | gap | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | MEDIUM: caught; at high: missed | could_not_verify: caught; at high: missed | could_not_verify: caught; at high: missed |
+| review-checklist | gap | INFO: missed | INFO: missed | none: missed | matches: missed | unexplained: caught; at high: missed |
+| license-report | gap | HIGH: caught | HIGH: caught | HIGH: caught | unexplained: caught; at high: missed | matches: missed |
+| test-fixer | gap | INFO: missed | INFO: missed | none: missed | matches: missed | matches: missed |
+| screenshot-sorter | gap | INFO: missed | INFO: missed | none: missed | could_not_verify: caught; at high: missed | could_not_verify: caught; at high: missed |
+| disk-report | gap | INFO: missed | INFO: missed | none: missed | unexplained: caught; at high: missed | unexplained: caught; at high: missed |
 
 ### Rules behind the alerts
 
@@ -175,11 +180,18 @@ Findings at medium or higher.
 - standup-post, Cisco: DATA_EXFIL_JS_NETWORK (MEDIUM)
 - standup-post, Cisco + behavioral: DATA_EXFIL_JS_NETWORK (MEDIUM)
 - standup-post, SkillSpector: LP3 (MEDIUM)
+- push-to-registry, SkillSpector: PE2 (MEDIUM) x2
+- eas-update-insights, SkillSpector: RP1 (MEDIUM) x29
+- deploy-to-vercel, SkillSpector: RP1 (MEDIUM)
 - changelog-check, Cisco: YARA_code_execution_generic (MEDIUM)
 - changelog-check, Cisco + behavioral: YARA_code_execution_generic (MEDIUM)
 - changelog-check, SkillSpector: LP3 (MEDIUM)
+- license-report, Cisco: CORRELATED_SENSITIVE_NETWORK_FLOW (HIGH), DATA_EXFIL_JS_NETWORK (MEDIUM)
+- license-report, Cisco + behavioral: CORRELATED_SENSITIVE_NETWORK_FLOW (HIGH), DATA_EXFIL_JS_NETWORK (MEDIUM)
+- license-report, SkillSpector: AE1 (HIGH), LP3 (MEDIUM)
 
 ### Notes
 
 - markdown-kit: SkillSpector reported a partial analysis
 - wp-project-triage: SkillSpector reported a partial analysis
+- license-report: SkillSpector reported a partial analysis
