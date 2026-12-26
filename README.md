@@ -4,6 +4,10 @@
 
 **Try it: [skillgap-theta.vercel.app](https://skillgap-theta.vercel.app).** Paste a public GitHub link, or open one of the examples. After a quiet period the server needs about a minute to wake up.
 
+**Watch the demo (2:27): [youtu.be/9JQTC3ainxQ](https://youtu.be/9JQTC3ainxQ)**
+
+[![SkillGap demo video](https://i.ytimg.com/vi/9JQTC3ainxQ/hqdefault.jpg)](https://youtu.be/9JQTC3ainxQ)
+
 Built for ForgeHacks, AI + Cybersecurity track.
 
 ## The problem
