@@ -167,6 +167,12 @@ The evaluation runs from the root of the repository, with `GEMINI_API_KEY` and `
 - `eval/`: harmless test skills, labels, the evaluation scripts and the [comparison with other scanners](eval/COMPARE.md)
 - [`docs/deploy.md`](docs/deploy.md): how the site and the API are deployed, and the limits of the server
 
+## AI tools disclosure
+
+- **Development agent:** we both used [Claude Code](https://code.claude.com/docs), for the same things: writing code and tests, reviewing pull requests, and testing and deploying the site.
+- **AI in the product:** the Google Gemini API. It reads what a skill promises and what its instructions order, and judges whether the promise explains each action. The published evaluation used only `gemini-3.5-flash-lite`; the live service also has four other Gemini models as fallback. Without a Gemini key, only the rules run.
+- **What the team did:** we came up with the idea, chose the problem, defined the verdict rules and picked the design. We directed the agent, reviewed the code and merged every pull request. We also planned, scripted and made the demo video.
+
 ## License
 
 [MIT](LICENSE)
